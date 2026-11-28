@@ -390,8 +390,8 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/pw.rb bucket/pw.json winget/KaranBanwasi.Patchwork.yaml winget/KaranBanwasi.Patchwork.locale.en-US.yaml winget/KaranBanwasi.Patchwork.installer.yaml
-          git commit -m "chore(dist): update Formula, Scoop bucket, and Winget manifests for ${NEW_TAG}"
+          git add Formula/pw.rb bucket/pw.json winget/KaranBanwasi.Patchwork.yaml winget/KaranBanwasi.Patchwork.locale.en-US.yaml winget/KaranBanwasi.Patchwork.installer.yaml flake.nix
+          git commit -m "chore(dist): update Formula, Scoop bucket, Winget manifests, and Nix flake for ${NEW_TAG}"
           if ! git push origin HEAD:main; then
             SYNC_BRANCH="chore/sync-manifests-${NEW_TAG}"
             git push -f origin "HEAD:refs/heads/${SYNC_BRANCH}"
@@ -400,7 +400,7 @@ jobs:
               --base main \
               --head "$SYNC_BRANCH" \
               --title "chore(dist): update manifests for ${NEW_TAG}" \
-              --body "Automated distribution manifest sync (Formula, Scoop bucket, and Winget templates) for release ${NEW_TAG}." || \
+              --body "Automated distribution manifest sync (Formula, Scoop bucket, Winget templates, and Nix flake) for release ${NEW_TAG}." || \
             gh pr edit "$SYNC_BRANCH" \
               --repo "$GH_REPO" \
               --title "chore(dist): update manifests for ${NEW_TAG}"
