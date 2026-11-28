@@ -160,6 +160,9 @@ jobs:
           go-version-file: 'go.mod'
           check-latest: true
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
       - name: Generate Release SBOM
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
@@ -288,13 +291,26 @@ jobs:
             echo "ManifestVersion: 1.12.0"
           } > KaranBanwasi.Patchwork.installer.yaml
 
-          # Create a GitHub Release as a draft with the compiled binaries, SBOM, and Winget manifests attached
-          gh release create "$NEW_TAG" \
+          # Sign release binaries, SHA256SUMS, and SPDX SBOM keyless via Sigstore Cosign (OIDC)
+          # Invariant: Bundles must be created and attached BEFORE publishing the draft release
+          # so GitHub Immutable Releases locks both artifacts and their .sigstore.json bundles.
+          bash ./scripts/sign-release-blobs.sh \
             pw.exe pw-arm64.exe \
             pw-darwin-arm64 pw-darwin-amd64 \
             pw-linux-amd64 pw-linux-arm64 \
             SHA256SUMS \
-            patchwork.spdx.json \
+            patchwork.spdx.json
+
+          # Create a GitHub Release as a draft with compiled binaries, Cosign bundles, SBOM, and Winget manifests
+          gh release create "$NEW_TAG" \
+            pw.exe pw.exe.sigstore.json \
+            pw-arm64.exe pw-arm64.exe.sigstore.json \
+            pw-darwin-arm64 pw-darwin-arm64.sigstore.json \
+            pw-darwin-amd64 pw-darwin-amd64.sigstore.json \
+            pw-linux-amd64 pw-linux-amd64.sigstore.json \
+            pw-linux-arm64 pw-linux-arm64.sigstore.json \
+            SHA256SUMS SHA256SUMS.sigstore.json \
+            patchwork.spdx.json patchwork.spdx.json.sigstore.json \
             KaranBanwasi.Patchwork.yaml \
             KaranBanwasi.Patchwork.locale.en-US.yaml \
             KaranBanwasi.Patchwork.installer.yaml \

@@ -60,10 +60,13 @@ sboms:
     args: ["$artifact", "--output", "spdx-json=$document"]
 
 signs:
-  - artifacts: checksum
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    artifacts: checksum
+    output: true
     args:
-      - "--output-certificate=${certificate}"
-      - "--output-signature=${signature}"
+      - "sign-blob"
+      - "--bundle=${signature}"
       - "${artifact}"
       - "--yes"
 
