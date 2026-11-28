@@ -70,7 +70,7 @@ We follow Coordinated Vulnerability Disclosure (CVD) principles:
 
 Patchwork incorporates several defense-in-depth measures:
 
-1. **Cryptographic Build Provenance & Attestations**: Release binaries and manifests are attested using GitHub Actions Build Provenance (`actions/attest-build-provenance` / Sigstore). The built-in self-updater (`pw self-update`) and installation script (`install.ps1`) verify universal cryptographic checksums (`SHA256SUMS`) and provenance attestations.
+1. **Cryptographic Build Provenance, Cosign Bundles & Attestations**: Release binaries, `SHA256SUMS`, and the SPDX SBOM are attested using GitHub Actions Build Provenance (`actions/attest-build-provenance`) and signed keyless via Sigstore Cosign (`.sigstore.json` bundles attached to each GitHub Release; see [docs/code-signing.md](docs/code-signing.md)). The built-in self-updater (`pw self-update`) and installation scripts (`install.ps1`, `install.sh`) verify cryptographic checksums (`SHA256SUMS`) and attestations.
 2. **Atomic Configuration Updates**: Configuration changes (`config.json`) are written atomically via temporary files and atomic renaming, preventing file corruption or race conditions.
 3. **Safe Process Execution**: CLI commands are executed with explicit argument slices via Go's `exec.Command` / `pm.Runner` abstraction, preventing arbitrary shell interpolation and argument injection.
 4. **Automated Supply Chain Scanning**: Every CI workflow run validates Go dependencies against the Go Vulnerability Database using `govulncheck`.

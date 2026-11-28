@@ -10,8 +10,31 @@ This document describes the code signing architecture for Patchwork (`pw.exe` an
 ## Authenticode vs Sigstore / GitHub Attestations
 
 Patchwork employs a defense-in-depth supply chain verification strategy:
-1. **GitHub Artifact Attestation & Sigstore Cosign**: Verifies cryptographic provenance, commit digest, build runner identity, and transparency logs via Sigstore. (Verified by `install.ps1`, `install.sh`, and `pw self-update`).
+1. **GitHub Artifact Attestations & Keyless Sigstore Cosign Bundles**: Verifies cryptographic provenance, commit digest, build runner identity, and Rekor transparency log entries via Sigstore. Every release attaches `.sigstore.json` bundles for all platform binaries, `SHA256SUMS`, and `patchwork.spdx.json` alongside GitHub Artifact Attestations (verified by `install.ps1`, `install.sh`, and `pw self-update`).
 2. **PE Authenticode Digital Signing**: Injects an X.509 code signing certificate and timestamp into the Portable Executable (PE) header. This is the **only** signature mechanism recognized by the Windows kernel and Windows Defender SmartScreen.
+
+---
+
+## Keyless Sigstore Cosign Release Bundles
+
+Each GitHub Release signs all 6 compiled binaries (`pw.exe`, `pw-arm64.exe`, `pw-darwin-arm64`, `pw-darwin-amd64`, `pw-linux-amd64`, `pw-linux-arm64`), `SHA256SUMS`, and `patchwork.spdx.json` keyless using GitHub Actions OIDC (`id-token: write`) via [scripts/sign-release-blobs.sh](../scripts/sign-release-blobs.sh), and attaches the resulting `<artifact>.sigstore.json` bundle to the draft release before publishing (ensuring compatibility with GitHub Immutable Releases).
+
+To verify `SHA256SUMS` or an individual release binary locally with `cosign`:
+
+```bash
+cosign verify-blob \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/karan-banwasi/Patchwork/\.github/workflows/release\.yml@(refs/heads/main|refs/tags/v.*)$' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  SHA256SUMS
+
+# Or verify an individual binary directly:
+cosign verify-blob \
+  --bundle pw-linux-amd64.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/karan-banwasi/Patchwork/\.github/workflows/release\.yml@(refs/heads/main|refs/tags/v.*)$' \
+  --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+  pw-linux-amd64
+```
 
 ---
 
@@ -20,6 +43,7 @@ Patchwork employs a defense-in-depth supply chain verification strategy:
 > ⚠️ **IMPORTANT INVARIANT**:
 > Authenticode signing modifies the binary itself by populating the PE Certificate Table.
 > **Signing MUST occur BEFORE computing `SHA256SUMS` and generating package manifests (Winget, Scoop).**
+> Keyless Cosign `.sigstore.json` bundle signing and GitHub Artifact Attestations MUST occur **AFTER** `SHA256SUMS` is computed and **BEFORE** publishing the draft GitHub Release.
 
 ```
  ┌────────────────┐      ┌─────────────────────────┐      ┌────────────────────┐
@@ -27,8 +51,8 @@ Patchwork employs a defense-in-depth supply chain verification strategy:
  └────────────────┘      └─────────────────────────┘      └────────────────────┘
                                                                      │
  ┌────────────────┐      ┌─────────────────────────┐                 │
- │ Publish GitHub │ <─── │ Attest Provenance (OIDC)│ <───────────────┘
- │ Release        │      │ (actions/attest-build)  │
+ │ Publish GitHub │ <─── │ Cosign Blobs + Attest   │ <───────────────┘
+ │ Release        │      │ (.sigstore.json + OIDC) │
  └────────────────┘      └─────────────────────────┘
 ```
 
