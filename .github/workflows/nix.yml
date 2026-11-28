@@ -1,0 +1,84 @@
+name: Nix CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'feature/**'
+    paths-ignore:
+      - '**.md'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nix-ci:
+    name: Determinate Nix CI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@4b040423529d49b1a19ba918742e0aa9aa95031a # v3.24.3
+
+      - name: Setup Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-flakehub: false
+          use-gha-cache: true
+
+      - name: Check Flake Inputs
+        uses: DeterminateSystems/flake-checker-action@786422608c7bded2bbc9741ad9f91356842bf520 # v14
+        with:
+          send-statistics: false
+
+      - name: Inspect Flake Metadata
+        run: nix flake metadata
+
+      - name: Check Flake
+        run: nix flake check
+
+      - name: Build Hermetic Package
+        run: |
+          nix build .#default
+          ./result/bin/pw --help
+          EXPECTED_VERSION=$(nix eval --raw .#default.version)
+          EXPECTED_GO_VERSION="go$(awk '/^go[[:space:]]+/ { print $2; exit }' go.mod)"
+          test -n "$EXPECTED_VERSION"
+          test -n "$EXPECTED_GO_VERSION"
+          VERSION_OUT=$(./result/bin/pw version 2>&1)
+          echo "$VERSION_OUT"
+          echo "$VERSION_OUT" | grep -F "v${EXPECTED_VERSION}"
+          echo "$VERSION_OUT" | grep -F "$EXPECTED_GO_VERSION"
+
+      - name: Verify Nix DevShell Go Version
+        run: nix develop --command go version
+
+      - name: Run Tests in Nix DevShell (Linux with race detector)
+        if: matrix.os == 'ubuntu-latest'
+        run: nix develop --command go test -v -race ./...
+
+      - name: Run Tests in Nix DevShell
+        if: matrix.os != 'ubuntu-latest'
+        run: nix develop --command go test -v ./...
+
+      - name: Run golangci-lint in Nix DevShell
+        if: matrix.os == 'ubuntu-latest'
+        run: nix develop --command golangci-lint run

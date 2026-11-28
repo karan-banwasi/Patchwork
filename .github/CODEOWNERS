@@ -23,3 +23,5 @@
 /Formula/ @karan-banwasi
 /bucket/ @karan-banwasi
 /winget/ @karan-banwasi
+/flake.nix @karan-banwasi
+/flake.lock @karan-banwasi

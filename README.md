@@ -491,6 +491,29 @@ pw self-update --check
 
 ## Development
 
+### Development with Nix
+Patchwork supports zero-dependency developer environments and hermetic Linux/macOS builds via [Determinate Nix](https://determinate.systems/) and Nix Flakes (including automatic shell completions).
+
+- **Install Determinate Nix**:
+  ```bash
+  curl -fsSL https://install.determinate.systems/nix | sh -s -- install
+  ```
+- **Enter the Developer Shell** (provides Go 1.27.4, `golangci-lint`, `gopls`, `goreleaser`, `govulncheck`, and `jq`; loaded automatically if you use `direnv` with `.envrc`):
+  ```bash
+  nix develop
+  ```
+- **Build or Run `pw` Hermetically**:
+  ```bash
+  nix build
+  ./result/bin/pw version
+  # or run directly without installing:
+  nix run . -- --help
+  ```
+- **Run Flake Checks**:
+  ```bash
+  nix flake check
+  ```
+
 ### Code Generation (`go-winres`)
 This project uses [`go-winres`](https://github.com/tc-hib/go-winres) to embed the Windows application manifest (`longPathAware`, `asInvoker`), version metadata, and application icon into the binary. The generated `.syso` resource files are excluded from Git (`.gitignore`) to keep the repository clean.
 
