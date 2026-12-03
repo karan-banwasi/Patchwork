@@ -366,6 +366,16 @@ func TestDetectManagedInstall(t *testing.T) {
 		t.Errorf("expected brew managed install error, got: %v", err)
 	}
 
+	intelBrewExe := `/usr/local/Cellar/pw/0.3.3/bin/pw`
+	if err := detectManagedInstall(intelBrewExe); err == nil || !strings.Contains(err.Error(), "brew upgrade") {
+		t.Errorf("expected Intel macOS Cellar/pw brew managed install error, got: %v", err)
+	}
+
+	nixExe := `/nix/store/abc123-pw-0.3.3/bin/pw`
+	if err := detectManagedInstall(nixExe); err == nil || !strings.Contains(err.Error(), "Nix") {
+		t.Errorf("expected Nix store install error, got: %v", err)
+	}
+
 	standaloneExe := `C:\Users\user\AppData\Local\Programs\Patchwork\bin\pw.exe`
 	if err := detectManagedInstall(standaloneExe); err != nil {
 		t.Errorf("expected standalone path to succeed, got: %v", err)
@@ -1840,4 +1850,11 @@ func TestSelfUpdate_GHTokenHostHeader(t *testing.T) {
 			t.Fatal("expected error for malformed asset API URL, got nil")
 		}
 	})
+}
+
+func TestSelfUpdate_DefaultClientHasNoGlobalTimeout(t *testing.T) {
+	c := defaultSelfUpdateHTTPClient()
+	if c.Timeout != 0 {
+		t.Fatalf("expected default self-update client Timeout == 0 (per-request context controls timeout), got %s", c.Timeout)
+	}
 }

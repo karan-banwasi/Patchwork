@@ -3,9 +3,11 @@ package cmd
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
 	"github.com/karan-banwasi/patchwork/internal/history"
 	"github.com/karan-banwasi/patchwork/internal/pm"
@@ -14,12 +16,14 @@ import (
 )
 
 type rollbackOptions struct {
-	last    bool
-	runID   string
-	to      string
-	manager string
-	dryRun  bool
-	json    bool
+	last             bool
+	runID            string
+	to               string
+	manager          string
+	dryRun           bool
+	json             bool
+	acceptAgreements bool
+	trustRepository  bool
 }
 
 type rollbackTarget struct {
@@ -31,7 +35,9 @@ type rollbackTarget struct {
 }
 
 func newRollbackCmd() *cobra.Command {
-	var opts rollbackOptions
+	opts := rollbackOptions{
+		acceptAgreements: true,
+	}
 
 	cmd := &cobra.Command{
 		Use:   "rollback [package-id...]",
@@ -44,12 +50,36 @@ func newRollbackCmd() *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
-			registry := getDefaultRegistry()
-			configureRegistryIO(registry, cmd.InOrStdin(), out, errOut)
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
+			if cfg != nil {
+				if !cmd.Flags().Changed("accept-agreements") {
+					if cfg.Defaults.AcceptAgreements != nil {
+						opts.acceptAgreements = *cfg.Defaults.AcceptAgreements
+					} else if cfg.AcceptAgreements != nil {
+						opts.acceptAgreements = *cfg.AcceptAgreements
+					}
+				}
+				if !cmd.Flags().Changed("trust-repository") && cfg.Defaults.TrustRepository != nil {
+					opts.trustRepository = *cfg.Defaults.TrustRepository
+				}
+			}
+
+			execOut := out
+			if opts.json {
+				execOut = io.Discard
+			}
+			configureRegistryIO(registry, cmd.InOrStdin(), execOut, errOut)
+			registry.ConfigureOptions(pm.UpgradeOptions{
+				AcceptAgreements: opts.acceptAgreements,
+				TrustRepository:  opts.trustRepository,
+			})
 
 			var mgrFilter string
 			if opts.manager != "" {
-				mgr, err := resolveManager(cmd.Context(), registry, opts.manager, false, false)
+				mgr, err := resolveManager(cmd.Context(), registry, opts.manager, true, false)
 				if err != nil {
 					return err
 				}
@@ -85,6 +115,14 @@ func newRollbackCmd() *cobra.Command {
 					Version:          t.FromVersion,
 					AvailableVersion: t.TargetVersion,
 					ManagerName:      t.Manager,
+				}
+				if ctxErr := cmd.Context().Err(); ctxErr != nil {
+					results = append(results, upgrade.Result{
+						Package: pkgMeta,
+						Status:  upgrade.StatusCanceled,
+						Error:   ctxErr,
+					})
+					continue
 				}
 				if err := validateRollbackTarget(registry, t); err != nil {
 					if !opts.json {
@@ -142,6 +180,12 @@ func newRollbackCmd() *cobra.Command {
 			}
 
 			summary := upgrade.NewSummary(results)
+			if summary.Succeeded > 0 {
+				_ = os.Remove(config.CachePath())
+			}
+			if err := recordRunHistory(summary, opts.manager, "rollback"); err != nil {
+				fmt.Fprintf(errOut, "Warning: failed to record rollback history: %v\n", err)
+			}
 			if opts.json {
 				jsonErr := summary.RenderJSON(out, false)
 				if summary.HasFailures() {
@@ -164,6 +208,8 @@ func newRollbackCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&opts.manager, "manager", "m", "", "Scope rollback to a specific package manager")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Preview rollback actions without modifying installed packages")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "Output rollback results as JSON")
+	cmd.Flags().BoolVar(&opts.acceptAgreements, "accept-agreements", true, "Automatically accept winget source and package license agreements")
+	cmd.Flags().BoolVar(&opts.trustRepository, "trust-repository", false, "Pass -TrustRepository when rolling back PowerShell PSResource modules")
 	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)
 
 	return cmd
@@ -261,11 +307,17 @@ func resolveRunRollbackTargets(opts rollbackOptions, mgrFilter string) ([]rollba
 		if err != nil {
 			return nil, nil, err
 		}
-		if len(entries) == 0 {
+		for i := len(entries) - 1; i >= 0; i-- {
+			if strings.EqualFold(entries[i].Mode, "rollback") {
+				continue
+			}
+			latest := entries[i]
+			entry = &latest
+			break
+		}
+		if entry == nil {
 			return nil, nil, fmt.Errorf("no upgrade history found")
 		}
-		latest := entries[len(entries)-1]
-		entry = &latest
 	}
 
 	var targets []rollbackTarget
@@ -317,6 +369,9 @@ func validateRollbackTarget(registry *pm.Registry, t rollbackTarget) error {
 	if !exists {
 		return fmt.Errorf("package manager %q is not registered or supported on this platform", t.Manager)
 	}
+	if registry.IsDisabled(mgr.Name()) {
+		return fmt.Errorf("package manager %q is disabled in configuration", mgr.Name())
+	}
 	if _, ok := mgr.(pm.Rollbackable); !ok {
 		return fmt.Errorf("package manager %q does not support rollback", mgr.Name())
 	}
@@ -357,8 +412,10 @@ func renderRollbackDryRun(out io.Writer, registry *pm.Registry, targets []rollba
 	if asJSON {
 		return summary.RenderJSON(out, true)
 	}
-	for _, t := range targets {
-		fmt.Fprintf(out, "[Dry Run] Would roll back package %s (%s) to version %s.\n", t.ID, t.Manager, t.TargetVersion)
+	for _, r := range results {
+		if r.Status == upgrade.StatusDryRun {
+			fmt.Fprintf(out, "[Dry Run] Would roll back package %s (%s) to version %s.\n", r.Package.Id, r.Package.ManagerName, r.Package.AvailableVersion)
+		}
 	}
 	summary.Render(out)
 	return nil

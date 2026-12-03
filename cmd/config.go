@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/spf13/cobra"
@@ -74,9 +75,9 @@ func newConfigSetCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:       "set <key> <value>",
 		Short:     "Set the value of a configuration key",
-		Long:      fmt.Sprintf(`Set a configuration setting persistently. Supported keys: %s.`, strings.Join(config.SupportedKeys, ", ")),
+		Long:      fmt.Sprintf(`Set a configuration setting persistently. Supported keys: %s.`, strings.Join(config.SettableKeys, ", ")),
 		Args:      cobra.ExactArgs(2),
-		ValidArgs: config.SupportedKeys,
+		ValidArgs: config.SettableKeys,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := config.Load()
 			if err != nil {
@@ -139,10 +140,10 @@ func newConfigEditCmd() *cobra.Command {
 			}
 
 			editor := os.Getenv("EDITOR")
-			if editor == "" {
+			if strings.TrimSpace(editor) == "" {
 				editor = os.Getenv("VISUAL")
 			}
-			if editor == "" {
+			if strings.TrimSpace(editor) == "" {
 				if runtime.GOOS == "windows" {
 					editor = "notepad"
 				} else {
@@ -150,7 +151,16 @@ func newConfigEditCmd() *cobra.Command {
 				}
 			}
 
-			editorCmd := exec.Command(editor, path)
+			editorArgs, err := splitCommandArgs(editor)
+			if err != nil {
+				return fmt.Errorf("invalid editor command %q: %w", editor, err)
+			}
+			if len(editorArgs) == 0 {
+				return fmt.Errorf("editor command cannot be empty")
+			}
+
+			cmdArgs := append(editorArgs[1:], path)
+			editorCmd := exec.CommandContext(cmd.Context(), editorArgs[0], cmdArgs...)
 			editorCmd.Stdin = cmd.InOrStdin()
 			editorCmd.Stdout = cmd.OutOrStdout()
 			editorCmd.Stderr = cmd.ErrOrStderr()
@@ -166,4 +176,47 @@ func newConfigEditCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// splitCommandArgs splits a command string (such as $EDITOR with flags, e.g. `code --wait`)
+// into executable and arguments while preserving quoted substrings and Windows paths.
+func splitCommandArgs(input string) ([]string, error) {
+	var args []string
+	var cur strings.Builder
+	inSingle := false
+	inDouble := false
+	tokenStarted := false
+
+	runes := []rune(input)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		switch {
+		case r == '\'' && !inDouble:
+			inSingle = !inSingle
+			tokenStarted = true
+		case r == '"' && !inSingle:
+			inDouble = !inDouble
+			tokenStarted = true
+		case inDouble && r == '\\' && i+1 < len(runes) && runes[i+1] == '"':
+			cur.WriteRune('"')
+			tokenStarted = true
+			i++
+		case !inSingle && !inDouble && unicode.IsSpace(r):
+			if tokenStarted {
+				args = append(args, cur.String())
+				cur.Reset()
+				tokenStarted = false
+			}
+		default:
+			cur.WriteRune(r)
+			tokenStarted = true
+		}
+	}
+	if inSingle || inDouble {
+		return nil, fmt.Errorf("unterminated quote")
+	}
+	if tokenStarted {
+		args = append(args, cur.String())
+	}
+	return args, nil
 }

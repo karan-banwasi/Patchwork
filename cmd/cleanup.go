@@ -25,7 +25,10 @@ func newCleanupCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
-			reg := getDefaultRegistry()
+			reg, cfgErr := getDefaultRegistry()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
 
 			// Always remove Patchwork's temporary completion cache
 			_ = os.Remove(config.CachePath())

@@ -3,6 +3,7 @@ package exitcodes
 import (
 	"context"
 	"errors"
+	"os/exec"
 )
 
 // Standard CLI exit codes for Patchwork.
@@ -64,18 +65,24 @@ func Wrap(code int, err error) error {
 
 // Determine extracts the appropriate exit code from an error and context.
 func Determine(ctx context.Context, err error) int {
-	if err == nil {
-		return ExitSuccess
-	}
 	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
 		return ExitCanceled
+	}
+	if err == nil {
+		return ExitSuccess
 	}
 	if errors.Is(err, context.Canceled) {
 		return ExitCanceled
 	}
+	var coded *CodedError
+	if errors.As(err, &coded) {
+		return coded.Code
+	}
 	var coder ExitCoder
 	if errors.As(err, &coder) {
-		return coder.ExitCode()
+		if _, isExec := coder.(*exec.ExitError); !isExec {
+			return coder.ExitCode()
+		}
 	}
 	return ExitGeneralError
 }

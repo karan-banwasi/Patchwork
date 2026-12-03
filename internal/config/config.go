@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -361,7 +362,15 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	closed = true
 
 	_ = os.Chmod(tmpName, perm) // Non-fatal on Windows
-	return os.Rename(tmpName, path)
+	err = os.Rename(tmpName, path)
+	if err != nil && runtime.GOOS == "windows" {
+		// Retry briefly in case antivirus or Windows Search holds a transient lock on the target file.
+		for attempt := 0; attempt < 5 && err != nil; attempt++ {
+			time.Sleep(time.Duration(attempt+1) * 25 * time.Millisecond)
+			err = os.Rename(tmpName, path)
+		}
+	}
+	return err
 }
 
 // SaveTo writes the configuration to a specific path with user-only permissions (0700/0600) atomically.
@@ -583,7 +592,7 @@ func (c *Config) IsPinnedForManager(manager, id, name string) bool {
 	return violated
 }
 
-// SupportedKeys lists the user-configurable configuration keys.
+// SupportedKeys lists the configuration keys supported by `pw config get`.
 var SupportedKeys = []string{
 	"defaults.timeout",
 	"defaults.accept_agreements",
@@ -595,6 +604,21 @@ var SupportedKeys = []string{
 	"disabled_managers",
 	"accept_agreements",
 	"pins",
+	"pinned_packages",
+}
+
+// SettableKeys lists the configuration keys accepted by `pw config set`.
+// "pins" is omitted because structured pin entries are managed via `pw pin`/`pw unpin`.
+var SettableKeys = []string{
+	"defaults.timeout",
+	"defaults.accept_agreements",
+	"defaults.trust_repository",
+	"defaults.no_refresh",
+	"defaults.level",
+	"defaults.exclude",
+	"defaults.channel",
+	"disabled_managers",
+	"accept_agreements",
 	"pinned_packages",
 }
 
@@ -865,7 +889,7 @@ func (c *Config) Set(key string, val any) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown configuration key %q (supported: %s)", key, strings.Join(SupportedKeys, ", "))
+		return fmt.Errorf("unknown configuration key %q (supported: %s)", key, strings.Join(SettableKeys, ", "))
 	}
 }
 

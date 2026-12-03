@@ -6,11 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,6 +66,15 @@ func WithTransport(rt http.RoundTripper) Option {
 	return func(o *ClientOptions) { o.Transport = rt }
 }
 
+func isOfflineEnvSet() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PATCHWORK_OFFLINE"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // NewClient returns a standard *http.Client configured with retry transport and timeouts.
 func NewClient(opts ...Option) *http.Client {
 	cfg := ClientOptions{
@@ -74,7 +83,7 @@ func NewClient(opts ...Option) *http.Client {
 		BaseDelay:  250 * time.Millisecond,
 		MaxDelay:   5 * time.Second,
 		UserAgent:  DefaultUserAgent,
-		Offline:    false,
+		Offline:    isOfflineEnvSet(),
 	}
 	for _, opt := range opts {
 		opt(&cfg)
@@ -133,10 +142,11 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		base = http.DefaultTransport
 	}
 
-	// Inject default User-Agent if missing
-	if req.Header.Get("User-Agent") == "" && t.UserAgent != "" {
-		req = req.Clone(req.Context())
-		req.Header.Set("User-Agent", t.UserAgent)
+	// Clone once before modifying headers or rewinding body on retries so the
+	// caller's *http.Request is never mutated.
+	outReq := req.Clone(req.Context())
+	if outReq.Header.Get("User-Agent") == "" && t.UserAgent != "" {
+		outReq.Header.Set("User-Agent", t.UserAgent)
 	}
 
 	var resp *http.Response
@@ -146,29 +156,29 @@ func (t *RetryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if attempt > 0 {
 			delay := t.calculateDelay(attempt, resp)
 			select {
-			case <-req.Context().Done():
-				return nil, req.Context().Err()
+			case <-outReq.Context().Done():
+				return nil, outReq.Context().Err()
 			case <-time.After(delay):
 			}
-		}
 
-		// Rewind request body if applicable
-		if req.Body != nil && req.GetBody != nil {
-			body, bErr := req.GetBody()
-			if bErr != nil {
-				return nil, fmt.Errorf("failed to rewind request body for retry: %w", bErr)
+			// Rewind request body only on retry attempts (attempt > 0).
+			if outReq.Body != nil && outReq.GetBody != nil {
+				body, bErr := outReq.GetBody()
+				if bErr != nil {
+					return nil, fmt.Errorf("failed to rewind request body for retry: %w", bErr)
+				}
+				outReq.Body = body
 			}
-			req.Body = body
 		}
 
-		resp, err = base.RoundTrip(req)
+		resp, err = base.RoundTrip(outReq)
 
-		if !t.shouldRetry(req, resp, err, attempt) {
+		if !t.shouldRetry(outReq, resp, err, attempt) {
 			return resp, err
 		}
 
 		if resp != nil && resp.Body != nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			_ = resp.Body.Close()
 		}
 	}
@@ -222,12 +232,12 @@ func (t *RetryTransport) shouldRetry(req *http.Request, resp *http.Response, err
 }
 
 func (t *RetryTransport) calculateDelay(attempt int, resp *http.Response) time.Duration {
-	// Check Retry-After header
-	if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+	// Check Retry-After header for 429 and 503 responses.
+	if resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
 		if raw := resp.Header.Get("Retry-After"); raw != "" {
 			if secs, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil && secs > 0 {
 				delay := time.Duration(secs) * time.Second
-				if delay > t.MaxDelay {
+				if t.MaxDelay > 0 && delay > t.MaxDelay {
 					return t.MaxDelay
 				}
 				return delay
@@ -235,7 +245,7 @@ func (t *RetryTransport) calculateDelay(attempt int, resp *http.Response) time.D
 			if date, err := http.ParseTime(raw); err == nil {
 				delay := time.Until(date)
 				if delay > 0 {
-					if delay > t.MaxDelay {
+					if t.MaxDelay > 0 && delay > t.MaxDelay {
 						return t.MaxDelay
 					}
 					return delay
@@ -244,18 +254,37 @@ func (t *RetryTransport) calculateDelay(attempt int, resp *http.Response) time.D
 		}
 	}
 
-	// Exponential backoff: baseDelay * 2^(attempt-1)
-	multiplier := math.Pow(2, float64(attempt-1))
-	delay := time.Duration(float64(t.BaseDelay) * multiplier)
+	// Exponential backoff: baseDelay * 2^(attempt-1), capped against int64 overflow.
+	exp := attempt - 1
+	if exp < 0 {
+		exp = 0
+	} else if exp > 30 {
+		exp = 30
+	}
+	delay := t.BaseDelay
+	if delay > 0 {
+		factor := time.Duration(1 << exp)
+		if delay > mathMaxDuration()/factor {
+			delay = mathMaxDuration()
+		} else {
+			delay *= factor
+		}
+	}
 
 	// Add up to 25% jitter
 	jitter := time.Duration(rand.Float64() * 0.25 * float64(delay)) //nolint:gosec // G404: non-cryptographic jitter for HTTP retry backoff
-	delay = delay + jitter
+	if delay <= mathMaxDuration()-jitter {
+		delay += jitter
+	}
 
-	if delay > t.MaxDelay {
+	if t.MaxDelay > 0 && delay > t.MaxDelay {
 		return t.MaxDelay
 	}
 	return delay
+}
+
+func mathMaxDuration() time.Duration {
+	return time.Duration(1<<63 - 1)
 }
 
 // SetClientOffline propagates offline mode to a client's RetryTransport when present.

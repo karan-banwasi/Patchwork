@@ -10,7 +10,7 @@ import (
 )
 
 func completeManagerNames(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	reg := getDefaultRegistry()
+	reg, _ := getDefaultRegistry()
 	return reg.ManagerNames(), cobra.ShellCompDirectiveNoFileComp
 }
 

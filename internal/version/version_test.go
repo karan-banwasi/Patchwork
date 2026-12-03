@@ -187,3 +187,50 @@ func TestIsUpgrade_NightlyPrerelease(t *testing.T) {
 		})
 	}
 }
+
+func TestIsUpgrade_LinuxSecurityTildeAndSemVerUnlisted(t *testing.T) {
+	tests := []struct {
+		name      string
+		eco       string
+		current   string
+		available string
+		want      bool
+	}{
+		// Linux security, DFSG, tilde, Ubuntu/RHEL, OpenSSL
+		{"debian deb12u security update", "apt", "1.2.3-1+deb12u1", "1.2.3-1+deb12u2", true},
+		{"debian deb12u reverse", "apt", "1.2.3-1+deb12u2", "1.2.3-1+deb12u1", false},
+		{"debian dfsg revision", "apt", "1.0+dfsg-1", "1.0+dfsg-2", true},
+		{"debian tilde upgrade", "apt", "3.0.11-1~deb12u1", "3.0.11-1~deb12u2", true},
+		{"debian tilde to final", "apt", "1.0~git1", "1.0", true},
+		{"debian final to tilde is downgrade", "apt", "1.0", "1.0~git1", false},
+		{"ubuntu point revision", "apt", "1.2.3-1ubuntu1", "1.2.3-1ubuntu2", true},
+		{"rhel el9 update", "dnf", "1.2.3-1.el9_4", "1.2.3-1.el9_5", true},
+		{"openssl letter bump", "apt", "1.1.1", "1.1.1a", true},
+		{"openssl r to s", "apt", "1.1.1r", "1.1.1s", true},
+
+		// Unlisted SemVer pre-releases
+		{"npm next to stable", "npm", "1.0.0-next.1", "1.0.0", true},
+		{"npm next.1 to next.2", "npm", "1.0.0-next.1", "1.0.0-next.2", true},
+		{"npm canary to stable", "npm", "1.0.0-canary.1", "1.0.0", true},
+		{"npm numeric prerelease", "npm", "1.0.0-0.3.7", "1.0.0", true},
+		{"npm numeric prerelease advance", "npm", "1.0.0-0.3.7", "1.0.0-0.3.8", true},
+		{"npm stable to next is downgrade", "npm", "1.0.0", "1.0.0-next.1", false},
+
+		// Explicit final tags stay final
+		{"final tag stays final", "generic", "1.0.0-stable", "1.0.0", false},
+
+		// Winget less-than prefix
+		{"winget < 1.2.3 to 1.2.3", "winget", "< 1.2.3", "1.2.3", true},
+		{"winget < 1.2.3 to 1.2.4", "winget", "< 1.2.3", "1.2.4", true},
+		{"winget 1.2.2 to < 1.2.3", "winget", "1.2.2", "< 1.2.3", true},
+		{"winget 1.2.3 to < 1.2.3 is downgrade", "winget", "1.2.3", "< 1.2.3", false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsUpgrade(tc.eco, tc.current, tc.available); got != tc.want {
+				t.Errorf("IsUpgrade(%q, %q, %q) = %v, want %v", tc.eco, tc.current, tc.available, got, tc.want)
+			}
+		})
+	}
+}

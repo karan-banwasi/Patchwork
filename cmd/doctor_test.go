@@ -138,7 +138,7 @@ func TestDoctorCmd_WarnsOnDuplicatePWOnPath(t *testing.T) {
 }
 
 func TestGetDefaultRegistry(t *testing.T) {
-	reg := getDefaultRegistry()
+	reg, _ := getDefaultRegistry()
 	names := reg.ManagerNames()
 	for _, expected := range []string{"npm", "dotnet", "uv", "cargo"} {
 		if _, ok := reg.GetManager(expected); !ok {

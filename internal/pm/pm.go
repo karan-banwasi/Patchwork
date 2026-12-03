@@ -176,7 +176,7 @@ func (ExecRunner) Run(ctx context.Context, name string, args []string, stdin io.
 }
 
 var (
-	ansiEscape      = regexp.MustCompile(`\x1b\[[0-9;]*[mGKHFABCDJsuhl?]`)
+	ansiEscape      = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
 	exitStatusRegex = regexp.MustCompile(`(?:^|\b)exit status (-?\d+)(?:\b|$)`)
 )
 

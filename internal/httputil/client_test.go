@@ -236,3 +236,91 @@ func TestClient_ContextCanceledStopsRetry(t *testing.T) {
 		t.Fatalf("expected context timeout error, got nil")
 	}
 }
+
+func TestRetryTransport_DoesNotMutateCallerRequestAndRewindsOnlyOnRetry(t *testing.T) {
+	var attempts int32
+	var getBodyCalls int32
+
+	mockRT := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		n := atomic.AddInt32(&attempts, 1)
+		if req.Body != nil {
+			_, _ = io.ReadAll(req.Body)
+		}
+		if n == 1 {
+			return &http.Response{
+				StatusCode: http.StatusServiceUnavailable,
+				Header:     http.Header{"Retry-After": []string{"1"}},
+				Body:       io.NopCloser(strings.NewReader("retry")),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("ok")),
+		}, nil
+	})
+
+	rt := &RetryTransport{
+		Base:       mockRT,
+		MaxRetries: 2,
+		BaseDelay:  1 * time.Millisecond,
+		MaxDelay:   5 * time.Millisecond,
+		UserAgent:  "Patchwork-Test",
+	}
+
+	origBody := io.NopCloser(strings.NewReader("hello"))
+	req, err := http.NewRequest(http.MethodPost, "http://example.com/submit", origBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.GetBody = func() (io.ReadCloser, error) {
+		atomic.AddInt32(&getBodyCalls, 1)
+		return io.NopCloser(strings.NewReader("hello")), nil
+	}
+
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if req.Header.Get("User-Agent") != "" {
+		t.Errorf("caller request User-Agent was mutated: %q", req.Header.Get("User-Agent"))
+	}
+	if req.Body != origBody {
+		t.Errorf("caller request Body was mutated")
+	}
+	if getBodyCalls != 1 {
+		t.Errorf("expected GetBody to be called exactly once on retry (not on attempt 0), got %d", getBodyCalls)
+	}
+}
+
+func TestClient_PatchworkOfflineEnvAndCalculateDelay(t *testing.T) {
+	t.Setenv("PATCHWORK_OFFLINE", "true")
+	called := false
+	client := NewClient(WithTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		called = true
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})))
+
+	req, _ := http.NewRequest(http.MethodGet, "http://example.com", nil)
+	_, err := client.Do(req)
+	if !errors.Is(err, ErrOffline) {
+		t.Fatalf("expected ErrOffline when PATCHWORK_OFFLINE=true, got %v", err)
+	}
+	if called {
+		t.Fatalf("transport should not be called in offline mode")
+	}
+
+	// Verify MaxDelay == 0 does not clamp backoff to 0 and 503 Retry-After is honored
+	rtNoMax := &RetryTransport{BaseDelay: 10 * time.Millisecond, MaxDelay: 0}
+	if d := rtNoMax.calculateDelay(2, nil); d < 20*time.Millisecond {
+		t.Errorf("expected backoff >= 20ms when MaxDelay=0, got %s", d)
+	}
+	if d := rtNoMax.calculateDelay(1, &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Header:     http.Header{"Retry-After": []string{"2"}},
+	}); d != 2*time.Second {
+		t.Errorf("expected 503 Retry-After=2 to return 2s, got %s", d)
+	}
+}

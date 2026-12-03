@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
 	"github.com/karan-banwasi/patchwork/internal/history"
 	"github.com/karan-banwasi/patchwork/internal/pm"
@@ -88,8 +90,17 @@ func newUpgradeCmd() *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
-			registry, cfg := getDefaultRegistryAndConfig()
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
 			configureRegistryIO(registry, cmd.InOrStdin(), out, errOut)
+
+			ignorePins := opts.includePinned || opts.force
+			if cfgErr != nil {
+				if !ignorePins {
+					return fmt.Errorf("cannot verify pinned packages: %w (use --include-pinned or --force to bypass)", cfgErr)
+				}
+				fmt.Fprintf(errOut, "Warning: failed to load configuration: %v\n", cfgErr)
+			}
+
 			hydrateCommonDefaults(cmd, cfg, &opts.timeout, &opts.noRefresh, &opts.level, &opts.exclude)
 			if cfg != nil {
 				if !cmd.Flags().Changed("accept-agreements") {
@@ -110,7 +121,7 @@ func newUpgradeCmd() *cobra.Command {
 				AcceptAgreements: opts.acceptAgreements,
 				TrustRepository:  opts.trustRepository,
 			})
-			if opts.offline {
+			if opts.offline || isEnvTruthy("PATCHWORK_OFFLINE") {
 				opts.noRefresh = true
 				registry.SetOffline(true)
 			}
@@ -119,8 +130,6 @@ func newUpgradeCmd() *cobra.Command {
 				registry.FetchTimeout = opts.timeout
 			}
 			registry.SkipRefresh = opts.noRefresh
-
-			ignorePins := opts.includePinned || opts.force
 
 			var plan *upgrade.Plan
 
@@ -324,8 +333,13 @@ func newUpgradeCmd() *cobra.Command {
 							pkgs,
 						)
 						if err != nil {
-							fmt.Fprintf(out, "Selection skipped for %s.\n", mgrName)
-							continue
+							if errors.Is(err, ErrSelectionCanceled) {
+								if !opts.json {
+									fmt.Fprintln(out, "Selection canceled.")
+								}
+								return exitcodes.Wrap(exitcodes.ExitCanceled, ErrSelectionCanceled)
+							}
+							return fmt.Errorf("interactive selection failed: %w", err)
 						}
 						selectedPackages = append(selectedPackages, selected...)
 					}
@@ -404,6 +418,9 @@ func newUpgradeCmd() *cobra.Command {
 			executor.Stdin = cmd.InOrStdin()
 			executor.Concurrency = opts.concurrency
 			summary := executor.Execute(cmd.Context(), plan)
+			if !opts.dryRun && summary.Succeeded > 0 {
+				_ = os.Remove(config.CachePath())
+			}
 			if err := recordUpgradeHistory(summary, opts.manager); err != nil {
 				fmt.Fprintf(errOut, "Warning: failed to record upgrade history: %v\n", err)
 			}
@@ -446,6 +463,10 @@ func newUpgradeCmd() *cobra.Command {
 }
 
 func recordUpgradeHistory(summary upgrade.Summary, managerFilter string) error {
+	return recordRunHistory(summary, managerFilter, "")
+}
+
+func recordRunHistory(summary upgrade.Summary, managerFilter, mode string) error {
 	items := make([]history.Item, 0, len(summary.Results))
 	for _, r := range summary.Results {
 		item := history.Item{
@@ -466,6 +487,7 @@ func recordUpgradeHistory(summary upgrade.Summary, managerFilter string) error {
 		SchemaVersion: history.SchemaVersion,
 		RunID:         history.NewRunID(),
 		Timestamp:     time.Now().UTC(),
+		Mode:          mode,
 		ManagerFilter: managerFilter,
 		Items:         items,
 		Succeeded:     summary.Succeeded,

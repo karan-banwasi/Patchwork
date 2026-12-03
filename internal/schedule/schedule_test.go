@@ -210,6 +210,15 @@ func TestGenerationHelpers(t *testing.T) {
 	if !strings.HasPrefix(cronLine, "0 */6 * * * '/opt/my app/pw' schedule run --quiet --notify # patchwork-check") {
 		t.Errorf("unexpected crontab entry: %q", cronLine)
 	}
+
+	// Crontab escapes '%' as '\%' so Vixie cron does not treat it as newline
+	cronPercent, err := GenerateCrontabEntry("/opt/100%bin/pw", 6*time.Hour, false)
+	if err != nil {
+		t.Fatalf("GenerateCrontabEntry percent path failed: %v", err)
+	}
+	if !strings.Contains(cronPercent, `100\%bin/pw`) {
+		t.Errorf("expected escaped %% in crontab entry, got: %q", cronPercent)
+	}
 }
 
 func TestSchedulerWindows(t *testing.T) {

@@ -594,3 +594,58 @@ func TestUpgradeCmd_PoliciesChangelogAndConcurrency(t *testing.T) {
 		t.Errorf("expected only ripgrep upgraded for cargo, got %v", cargoMgr.upgradedIDs)
 	}
 }
+
+func TestUpgradeCmd_ByManagerCancelAndCacheInvalidation(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("PATCHWORK_CONFIG", filepath.Join(tmpDir, "config.json"))
+	t.Setenv("PATCHWORK_HISTORY", filepath.Join(tmpDir, "history.jsonl"))
+	cachePath := filepath.Join(tmpDir, "cache.json")
+	t.Setenv("PATCHWORK_CACHE", cachePath)
+
+	mockMgr := &mockUpgradeManager{
+		name: "mockpm",
+		updates: []pm.PackageUpdate{
+			{Id: "pkg.one", Name: "PkgOne", Version: "1.0", AvailableVersion: "2.0", ManagerName: "mockpm"},
+		},
+	}
+	registryOverride = pm.NewRegistry(mockMgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	// 1. --by-manager cancellation returns ExitCanceled (3)
+	SetDefaultSelectorForTest(&MockMultiSelector{Err: ErrSelectionCanceled})
+	t.Cleanup(func() { SetDefaultSelectorForTest(nil) })
+
+	var stdout, stderr bytes.Buffer
+	cmdCancel := NewRootCmd()
+	cmdCancel.SetOut(&stdout)
+	cmdCancel.SetErr(&stderr)
+	cmdCancel.SetArgs([]string{"upgrade", "--by-manager", "--no-refresh"})
+	err := cmdCancel.Execute()
+	if err == nil {
+		t.Fatalf("expected error on canceled --by-manager selection, got nil")
+	}
+	if code := exitcodes.Determine(context.Background(), err); code != exitcodes.ExitCanceled {
+		t.Errorf("expected ExitCanceled (%d), got %d", exitcodes.ExitCanceled, code)
+	}
+
+	// 2. Successful upgrade removes update cache file
+	SetDefaultSelectorForTest(nil)
+	if err := config.SaveUpdateCache(mockMgr.updates); err != nil {
+		t.Fatalf("failed to seed update cache: %v", err)
+	}
+	if _, statErr := os.Stat(cachePath); statErr != nil {
+		t.Fatalf("expected seeded cache file to exist: %v", statErr)
+	}
+
+	stdout.Reset()
+	cmdExec := NewRootCmd()
+	cmdExec.SetOut(&stdout)
+	cmdExec.SetErr(&stderr)
+	cmdExec.SetArgs([]string{"upgrade", "-y", "--no-refresh"})
+	if err := cmdExec.Execute(); err != nil {
+		t.Fatalf("upgrade -y failed: %v", err)
+	}
+	if _, statErr := os.Stat(cachePath); !os.IsNotExist(statErr) {
+		t.Errorf("expected update cache to be removed after successful upgrade, stat err: %v", statErr)
+	}
+}

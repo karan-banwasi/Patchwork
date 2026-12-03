@@ -790,5 +790,7 @@ func GenerateCrontabEntry(binaryPath string, interval time.Duration, notify bool
 		return "", fmt.Errorf("interval %s must be at least %s", interval, MinInterval)
 	}
 	expr := cronScheduleFromDuration(interval)
-	return fmt.Sprintf("%s %s schedule run --quiet %s %s", expr, shellQuotePOSIX(binaryPath), notifyArg(notify), crontabMarker), nil
+	// Vixie cron converts unescaped '%' in the command field into newlines.
+	quotedPath := strings.ReplaceAll(shellQuotePOSIX(binaryPath), "%", `\%`)
+	return fmt.Sprintf("%s %s schedule run --quiet %s %s", expr, quotedPath, notifyArg(notify), crontabMarker), nil
 }

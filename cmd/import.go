@@ -17,10 +17,12 @@ import (
 )
 
 type importOptions struct {
-	manager      string
-	dryRun       bool
-	skipExisting bool
-	json         bool
+	manager          string
+	dryRun           bool
+	skipExisting     bool
+	json             bool
+	acceptAgreements bool
+	trustRepository  bool
 }
 
 type importResultItem struct {
@@ -49,7 +51,8 @@ type importJSONOutput struct {
 
 func newImportCmd() *cobra.Command {
 	opts := importOptions{
-		skipExisting: true,
+		skipExisting:     true,
+		acceptAgreements: true,
 	}
 
 	cmd := &cobra.Command{
@@ -85,12 +88,32 @@ func newImportCmd() *cobra.Command {
 				return fmt.Errorf("failed to parse profile %q: %w", inputPath, err)
 			}
 
-			registry := getDefaultRegistry()
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
+			if cfg != nil {
+				if !cmd.Flags().Changed("accept-agreements") {
+					if cfg.Defaults.AcceptAgreements != nil {
+						opts.acceptAgreements = *cfg.Defaults.AcceptAgreements
+					} else if cfg.AcceptAgreements != nil {
+						opts.acceptAgreements = *cfg.AcceptAgreements
+					}
+				}
+				if !cmd.Flags().Changed("trust-repository") && cfg.Defaults.TrustRepository != nil {
+					opts.trustRepository = *cfg.Defaults.TrustRepository
+				}
+			}
+
 			execOut := out
 			if opts.json {
 				execOut = io.Discard
 			}
 			configureRegistryIO(registry, cmd.InOrStdin(), execOut, errOut)
+			registry.ConfigureOptions(pm.UpgradeOptions{
+				AcceptAgreements: opts.acceptAgreements,
+				TrustRepository:  opts.trustRepository,
+			})
 
 			var targetMgrName string
 			if opts.manager != "" {
@@ -329,6 +352,8 @@ func newImportCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Preview packages and pins that would be imported without modifying the system")
 	cmd.Flags().BoolVar(&opts.skipExisting, "skip-existing", true, "Skip packages that are already installed")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "Output import results as JSON")
+	cmd.Flags().BoolVar(&opts.acceptAgreements, "accept-agreements", true, "Automatically accept winget source and package license agreements")
+	cmd.Flags().BoolVar(&opts.trustRepository, "trust-repository", false, "Pass -TrustRepository when installing PowerShell PSResource modules")
 	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)
 
 	return cmd

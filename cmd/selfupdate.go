@@ -164,8 +164,10 @@ func detectManagedInstall(exePath string) error {
 		return fmt.Errorf("patchwork was installed with winget; run: winget upgrade KaranBanwasi.Patchwork (or pass --force to override)")
 	case strings.Contains(normalized, `\scoop\apps\`) || strings.Contains(normalized, `\scoop\shims\`):
 		return fmt.Errorf("patchwork was installed with Scoop; run: scoop update pw (or pass --force to override)")
-	case strings.Contains(strings.ToLower(exePath), "/cellar/patchwork/") || strings.Contains(strings.ToLower(exePath), "/opt/homebrew/") || strings.Contains(strings.ToLower(exePath), "/home/linuxbrew/") || strings.Contains(strings.ToLower(exePath), "/.linuxbrew/"):
+	case strings.Contains(strings.ToLower(exePath), "/cellar/patchwork/") || strings.Contains(strings.ToLower(exePath), "/cellar/pw/") || strings.Contains(strings.ToLower(exePath), "/opt/homebrew/") || strings.Contains(strings.ToLower(exePath), "/home/linuxbrew/") || strings.Contains(strings.ToLower(exePath), "/.linuxbrew/"):
 		return fmt.Errorf("patchwork was installed with Homebrew; run: brew upgrade pw (or pass --force to override)")
+	case strings.Contains(strings.ToLower(exePath), "/nix/store/"):
+		return fmt.Errorf("patchwork is running from the read-only Nix store (%s); update via your Nix flake or profile (or pass --force to override)", exePath)
 	}
 	return nil
 }
@@ -483,8 +485,10 @@ func verifyAttestationGate(ctx context.Context, client *http.Client, apiBaseURL,
 	}
 
 	// Fallback when gh CLI is not installed: query GitHub attestations API directly
+	attCtx, attCancel := context.WithTimeout(ctx, metadataTimeout)
+	defer attCancel()
 	url := fmt.Sprintf("%s/repos/%s/attestations/sha256:%s", strings.TrimRight(apiBaseURL, "/"), repo, strings.ToLower(actualSHA))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(attCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("failed to build attestation query request: %w", err)
 	}
@@ -909,6 +913,12 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 	return nil
 }
 
+func defaultSelfUpdateHTTPClient() *http.Client {
+	// Timeout=0 avoids capping the 10-minute binary download via http.Client.Timeout;
+	// per-request context timeouts govern metadata (30s) and binary downloads (10m).
+	return httputil.NewClient(httputil.WithTimeout(0))
+}
+
 func newSelfUpdateCmd() *cobra.Command {
 	var opts selfUpdateOptions
 
@@ -923,7 +933,10 @@ func newSelfUpdateCmd() *cobra.Command {
 				return errors.New("self-update requires network access and cannot run in --offline mode")
 			}
 
-			cfg, _ := config.Load()
+			cfg, cfgErr := config.Load()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
 			resolvedChannel, err := resolveChannel(opts.channel, opts.prerelease, cfg)
 			if err != nil {
 				return err
@@ -944,7 +957,7 @@ func newSelfUpdateCmd() *cobra.Command {
 
 			client := selfUpdateHTTPClient
 			if client == nil {
-				client = httputil.NewClient(httputil.WithTimeout(metadataTimeout))
+				client = defaultSelfUpdateHTTPClient()
 			}
 			return performSelfUpdate(
 				cmd.Context(),

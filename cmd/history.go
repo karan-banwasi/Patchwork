@@ -60,7 +60,10 @@ func newHistoryCmd() *cobra.Command {
 
 			var mgrFilter string
 			if opts.manager != "" {
-				registry := getDefaultRegistry()
+				registry, cfgErr := getDefaultRegistry()
+				if cfgErr != nil {
+					return fmt.Errorf("failed to load configuration: %w", cfgErr)
+				}
 				mgr, err := resolveManager(cmd.Context(), registry, opts.manager, false, false)
 				if err != nil {
 					return err

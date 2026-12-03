@@ -71,6 +71,9 @@ func (s *IndexMultiSelector) Select(message string, candidates []pm.PackageUpdat
 	if f, ok := stdout.(*os.File); ok {
 		outFile = f
 	}
+	if outFile != nil && !isInteractive(outFile) {
+		return nil, ErrNonInteractive
+	}
 
 	restore, width, height, err := prepareInteractiveTerminal(inFile, outFile)
 	if err != nil {
@@ -141,10 +144,20 @@ func runInteractiveSelectLoop(r io.Reader, w io.Writer, message string, candidat
 		var b strings.Builder
 		lines := 0
 
-		// Header prompt line
+		// Header prompt line clamped to terminal width to prevent line-wrapping corruption
+		headerText := message + "  [Use arrows to move, space to select, <right> to all, <left> to none, enter to confirm]"
+		if termWidth > 4 {
+			headerText = truncateRow(headerText, termWidth-3)
+		}
 		b.WriteString("\x1b[2K\x1b[1;32m?\x1b[0m \x1b[1m")
-		b.WriteString(message)
-		b.WriteString("\x1b[0m  \x1b[36m[Use arrows to move, space to select, <right> to all, <left> to none, enter to confirm]\x1b[0m\r\n")
+		if idx := strings.Index(headerText, "  ["); idx >= 0 {
+			b.WriteString(headerText[:idx])
+			b.WriteString("\x1b[0m\x1b[36m")
+			b.WriteString(headerText[idx:])
+		} else {
+			b.WriteString(headerText)
+		}
+		b.WriteString("\x1b[0m\r\n")
 		lines++
 
 		// Calculate visible slice window [startIdx, endIdx)
@@ -181,7 +194,11 @@ func runInteractiveSelectLoop(r io.Reader, w io.Writer, message string, candidat
 		}
 
 		if total > pageSize {
-			fmt.Fprintf(&b, "\x1b[2K  \x1b[90m(Move up/down to reveal more items — %d/%d)\x1b[0m\r\n", cursor+1, total)
+			footer := fmt.Sprintf("  (Move up/down to reveal more items — %d/%d)", cursor+1, total)
+			if termWidth > 1 {
+				footer = truncateRow(footer, termWidth-1)
+			}
+			fmt.Fprintf(&b, "\x1b[2K\x1b[90m%s\x1b[0m\r\n", footer)
 			lines++
 		}
 
@@ -225,49 +242,84 @@ func runInteractiveSelectLoop(r io.Reader, w io.Writer, message string, candidat
 		for i := 0; i < len(data); {
 			ch := data[i]
 
-			// ANSI escape sequences (\x1b[A, \x1bOA, etc.) or standalone Esc
+			// ANSI escape sequences (\x1b[A, \x1b[1;5A, \x1bOA, etc.) or standalone Esc
 			if ch == 0x1b {
-				if rem := data[i:]; len(rem) >= 3 && (rem[1] == '[' || rem[1] == 'O') {
+				rem := data[i:]
+				if len(rem) >= 2 && rem[1] == '[' {
+					j := i + 2
+					for j < len(data) && data[j] >= 0x30 && data[j] <= 0x3f {
+						j++
+					}
+					for j < len(data) && data[j] >= 0x20 && data[j] <= 0x2f {
+						j++
+					}
+					if j < len(data) && data[j] >= 0x40 && data[j] <= 0x7e {
+						params := string(data[i+2 : j])
+						final := data[j]
+						i = j + 1
+						switch final {
+						case 'A': // Up arrow
+							cursor = (cursor - 1 + total) % total
+						case 'B': // Down arrow
+							cursor = (cursor + 1) % total
+						case 'C': // Right arrow -> select all
+							for idx := range checked {
+								checked[idx] = true
+							}
+						case 'D': // Left arrow -> select none
+							for idx := range checked {
+								checked[idx] = false
+							}
+						case 'H': // Home
+							cursor = 0
+						case 'F': // End
+							cursor = total - 1
+						case '~':
+							keyCode, _, _ := strings.Cut(params, ";")
+							switch keyCode {
+							case "5": // PageUp
+								cursor -= pageSize
+								if cursor < 0 {
+									cursor = 0
+								}
+							case "6": // PageDown
+								cursor += pageSize
+								if cursor >= total {
+									cursor = total - 1
+								}
+							case "1", "7": // Home
+								cursor = 0
+							case "4", "8": // End
+								cursor = total - 1
+							}
+						}
+						renderFrame()
+					} else {
+						// Consume incomplete CSI sequence safely without leaking parameter bytes
+						i = j
+					}
+					continue
+				}
+				if len(rem) >= 3 && rem[1] == 'O' {
 					code := rem[2]
 					i += 3
 					switch code {
-					case 'A': // Up arrow
+					case 'A':
 						cursor = (cursor - 1 + total) % total
-					case 'B': // Down arrow
+					case 'B':
 						cursor = (cursor + 1) % total
-					case 'C': // Right arrow -> select all
+					case 'C':
 						for idx := range checked {
 							checked[idx] = true
 						}
-					case 'D': // Left arrow -> select none
+					case 'D':
 						for idx := range checked {
 							checked[idx] = false
 						}
-					case 'H': // Home
+					case 'H':
 						cursor = 0
-					case 'F': // End
+					case 'F':
 						cursor = total - 1
-					default:
-						// Consume trailing tilde for sequences like \x1b[5~ (PageUp) / \x1b[6~ (PageDown)
-						for i < len(data) && data[i-1] != '~' && (data[i] >= '0' && data[i] <= '9' || data[i] == ';' || data[i] == '~') {
-							if data[i] == '~' {
-								switch code {
-								case '5': // PageUp
-									cursor -= pageSize
-									if cursor < 0 {
-										cursor = 0
-									}
-								case '6': // PageDown
-									cursor += pageSize
-									if cursor >= total {
-										cursor = total - 1
-									}
-								}
-								i++
-								break
-							}
-							i++
-						}
 					}
 					renderFrame()
 					continue

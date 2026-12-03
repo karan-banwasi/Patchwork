@@ -19,23 +19,24 @@ var version = "dev" // overridden by -ldflags
 
 var registryOverride *pm.Registry
 
-// getDefaultRegistryAndConfig loads user config once and returns the active package manager registry and loaded config.
-func getDefaultRegistryAndConfig() (*pm.Registry, *config.Config) {
-	cfg, _ := config.Load()
+// getDefaultRegistryAndConfig loads user config once and returns the active package manager registry,
+// the loaded config, and any config load error so callers can fail closed on corrupt configs.
+func getDefaultRegistryAndConfig() (*pm.Registry, *config.Config, error) {
+	cfg, err := config.Load()
 	if registryOverride != nil {
-		return registryOverride, cfg
+		return registryOverride, cfg, err
 	}
 	reg := pm.NewRegistry(defaultManagers()...)
 	if cfg != nil && len(cfg.DisabledManagers) > 0 {
 		reg.SetDisabled(cfg.DisabledManagers)
 	}
-	return reg, cfg
+	return reg, cfg, err
 }
 
 // getDefaultRegistry initializes the default registry of supported package managers for the current OS.
-func getDefaultRegistry() *pm.Registry {
-	reg, _ := getDefaultRegistryAndConfig()
-	return reg
+func getDefaultRegistry() (*pm.Registry, error) {
+	reg, _, err := getDefaultRegistryAndConfig()
+	return reg, err
 }
 
 // resolveManager looks up a package manager by name or alias and optionally validates enabled/availability state.
