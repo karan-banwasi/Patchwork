@@ -494,6 +494,8 @@ pw self-update --check
 ### Development with Nix
 Patchwork supports zero-dependency developer environments and hermetic Linux/macOS builds via [Determinate Nix](https://determinate.systems/) and Nix Flakes (including automatic shell completions).
 
+> **WSL2 Tip:** On Windows with WSL2, keep your clone on the native Linux filesystem (e.g. `~/src/Patchwork`) rather than `/mnt/c/...` to avoid DrvFS/9p evaluation overhead during `nix flake` and `nix build` operations.
+
 - **Install Determinate Nix**:
   ```bash
   curl -fsSL https://install.determinate.systems/nix | sh -s -- install

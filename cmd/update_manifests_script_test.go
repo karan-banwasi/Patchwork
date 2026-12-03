@@ -190,9 +190,6 @@ func TestUpdateManifestsScript(t *testing.T) {
 		if !strings.Contains(flakeText, `version = "9.8.7";`) {
 			t.Fatalf("flake.nix missing updated package version = \"9.8.7\";, got:\n%s", flakeText)
 		}
-		if !strings.Contains(flakeText, `version = "1.27.4";`) {
-			t.Fatalf("flake.nix unexpectedly altered Go override version, got:\n%s", flakeText)
-		}
 		if strings.Contains(flakeText, `version = "0.3.2";`) {
 			t.Fatalf("flake.nix still contains stale version = \"0.3.2\";, got:\n%s", flakeText)
 		}

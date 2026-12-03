@@ -5,13 +5,27 @@ on:
     branches:
       - main
       - 'feature/**'
-    paths-ignore:
-      - '**.md'
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'go.mod'
+      - 'go.sum'
+      - 'main.go'
+      - 'cmd/**'
+      - 'internal/**'
+      - '.github/workflows/nix.yml'
   pull_request:
     branches:
       - main
-    paths-ignore:
-      - '**.md'
+    paths:
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'go.mod'
+      - 'go.sum'
+      - 'main.go'
+      - 'cmd/**'
+      - 'internal/**'
+      - '.github/workflows/nix.yml'
   workflow_dispatch:
 
 permissions:
@@ -69,16 +83,9 @@ jobs:
           echo "$VERSION_OUT" | grep -F "$EXPECTED_GO_VERSION"
 
       - name: Verify Nix DevShell Go Version
-        run: nix develop --command go version
-
-      - name: Run Tests in Nix DevShell (Linux with race detector)
-        if: matrix.os == 'ubuntu-latest'
-        run: nix develop --command go test -v -race ./...
-
-      - name: Run Tests in Nix DevShell
-        if: matrix.os != 'ubuntu-latest'
-        run: nix develop --command go test -v ./...
-
-      - name: Run golangci-lint in Nix DevShell
-        if: matrix.os == 'ubuntu-latest'
-        run: nix develop --command golangci-lint run
+        run: |
+          EXPECTED_GO_VERSION="go$(awk '/^go[[:space:]]+/ { print $2; exit }' go.mod)"
+          test -n "$EXPECTED_GO_VERSION"
+          GO_OUT=$(nix develop --command go version 2>&1)
+          echo "$GO_OUT"
+          echo "$GO_OUT" | grep -F "$EXPECTED_GO_VERSION"

@@ -11,7 +11,6 @@
       supportedSystems = [
         "x86_64-linux"
         "aarch64-linux"
-        "x86_64-darwin"
         "aarch64-darwin"
       ];
       forAllSystems =
@@ -20,20 +19,8 @@
           system:
           let
             pkgs = import nixpkgs { inherit system; };
-            # nixpkgs nixos-unstable may briefly lag patch releases (e.g. go 1.27.3 vs go.mod 1.27.4 for GO-2026-6859).
-            # Override go_1_27 only when needed, falling back cleanly once nixpkgs catches up.
-            go =
-              if pkgs.lib.versionOlder pkgs.go_1_27.version "1.27.4" then
-                pkgs.go_1_27.overrideAttrs (finalAttrs: _: {
-                  version = "1.27.4";
-                  src = pkgs.fetchurl {
-                    url = "https://go.dev/dl/go${finalAttrs.version}.src.tar.gz";
-                    hash = "sha256-c8+4VxrsDAEXdofbhxY9Rqog6XeWcncokaoXZU2aYJk=";
-                  };
-                })
-              else
-                pkgs.go_1_27;
-            buildGoModule = pkgs.buildGoModule.override { inherit go; };
+            go = pkgs.go_1_27;
+            buildGoModule = pkgs.buildGo127Module;
           in
           f {
             inherit
@@ -52,7 +39,16 @@
           pw = buildGoModule {
             pname = "pw";
             inherit version;
-            src = ./.;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./go.mod
+                ./go.sum
+                ./main.go
+                ./cmd
+                ./internal
+              ];
+            };
 
             vendorHash = "sha256-senbhCHNhX66J00p6JzZjY4Hk6N3neGELRGwpDfhCGI=";
 
