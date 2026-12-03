@@ -53,8 +53,8 @@ func TestPnpmManager_Upgrade(t *testing.T) {
 		t.Fatalf("unexpected upgrade error: %v", err)
 	}
 	joined := strings.Join(capturedArgs, " ")
-	if !strings.Contains(joined, "update -g typescript prettier") {
-		t.Errorf("expected update args, got %v", capturedArgs)
+	if !strings.Contains(joined, "update -g --latest typescript prettier") {
+		t.Errorf("expected update -g --latest args, got %v", capturedArgs)
 	}
 }
 
@@ -100,5 +100,44 @@ func TestPnpmManager_GetAvailableUpdates_ExitCode1(t *testing.T) {
 	}
 	if updates[0].Version != "3.0.3" || updates[0].AvailableVersion != "3.1.0" {
 		t.Errorf("unexpected version: %+v", updates[0])
+	}
+}
+
+func TestPnpmManager_OfflineEmptyManifestAndWantedFallback(t *testing.T) {
+	// 1. Offline mode skips runner
+	mgrOff := NewPnpmManager()
+	mgrOff.exePath = "pnpm"
+	mgrOff.SetOffline(true)
+	called := false
+	mgrOff.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			called = true
+			return nil
+		},
+	}
+	if updates, err := mgrOff.GetAvailableUpdates(context.Background()); err != nil || len(updates) != 0 || called {
+		t.Errorf("expected offline skip without running pnpm, got updates=%v err=%v called=%v", updates, err, called)
+	}
+
+	// 2. ERR_PNPM_NO_PKG_MANIFEST returns empty slice without error
+	mgrEmpty := NewPnpmManager()
+	mgrEmpty.exePath = "pnpm"
+	mgrEmpty.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			stderr.Write([]byte("ERR_PNPM_NO_PKG_MANIFEST No global package.json found"))
+			return errors.New("exit status 1")
+		},
+	}
+	if updates, err := mgrEmpty.GetAvailableUpdates(context.Background()); err != nil || len(updates) != 0 {
+		t.Errorf("expected empty updates for ERR_PNPM_NO_PKG_MANIFEST, got updates=%v err=%v", updates, err)
+	}
+
+	// 3. Wanted fallback when latest is omitted, and error JSON detection
+	updates, err := parsePnpmOutdatedJSON(`{"foo": {"current": "1.0.0", "wanted": "1.2.0"}}`)
+	if err != nil || len(updates) != 1 || updates[0].AvailableVersion != "1.2.0" {
+		t.Errorf("expected Wanted fallback 1.2.0, got updates=%+v err=%v", updates, err)
+	}
+	if _, err := parsePnpmOutdatedJSON(`{"code": "ERR_PNPM_FETCH_404"}`); err == nil {
+		t.Errorf("expected error for pnpm error JSON")
 	}
 }

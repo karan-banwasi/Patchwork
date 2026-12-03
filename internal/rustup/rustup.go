@@ -15,10 +15,12 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*RustupManager)(nil)
-	_ pm.Locator        = (*RustupManager)(nil)
-	_ pm.BulkUpgrader   = (*RustupManager)(nil)
-	_ pm.IOConfigurable = (*RustupManager)(nil)
+	_ pm.Manager             = (*RustupManager)(nil)
+	_ pm.Locator             = (*RustupManager)(nil)
+	_ pm.BulkUpgrader        = (*RustupManager)(nil)
+	_ pm.IOConfigurable      = (*RustupManager)(nil)
+	_ pm.OfflineConfigurable = (*RustupManager)(nil)
+	_ pm.NetworkDependent    = (*RustupManager)(nil)
 )
 
 // RustupManager implements the pm.Manager interface for Rust toolchains managed by rustup.
@@ -28,6 +30,7 @@ type RustupManager struct {
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
+	offline bool
 }
 
 func NewRustupManager() *RustupManager {
@@ -36,6 +39,14 @@ func NewRustupManager() *RustupManager {
 		stdout: io.Discard,
 		stderr: io.Discard,
 	}
+}
+
+func (r *RustupManager) SetOffline(offline bool) {
+	r.offline = offline
+}
+
+func (r *RustupManager) RequiresNetwork() bool {
+	return true
 }
 
 func (r *RustupManager) Name() string {
@@ -68,10 +79,8 @@ func (r *RustupManager) Path() (string, error) {
 	if r.exePath != "" {
 		return r.exePath, nil
 	}
-	for _, name := range []string{"rustup.exe", "rustup"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"rustup"}, []string{"rustup.exe", "rustup"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("rustup executable not found")
 }
@@ -152,6 +161,9 @@ func (r *RustupManager) UpgradePackages(ctx context.Context, ids []string) error
 }
 
 func (r *RustupManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if r.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := r.Path()
 	if err != nil {
 		return nil, err

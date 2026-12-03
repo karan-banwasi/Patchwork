@@ -37,12 +37,15 @@ func TestAsdfManager_BasicInfo(t *testing.T) {
 }
 
 func TestAsdfManager_Upgrade(t *testing.T) {
-	var capturedArgs []string
+	var allCalls []string
 	mgr := NewAsdfManager()
 	mgr.exePath = "asdf"
 	mgr.runner = &mockRunner{
 		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-			capturedArgs = args
+			allCalls = append(allCalls, strings.Join(args, " "))
+			if len(args) >= 2 && args[0] == "latest" {
+				_, _ = stdout.Write([]byte("22.1.0\n"))
+			}
 			return nil
 		},
 	}
@@ -51,9 +54,9 @@ func TestAsdfManager_Upgrade(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected upgrade error: %v", err)
 	}
-	joined := strings.Join(capturedArgs, " ")
-	if !strings.Contains(joined, "install nodejs latest") {
-		t.Errorf("expected asdf install nodejs latest, got %v", capturedArgs)
+	joined := strings.Join(allCalls, " | ")
+	if !strings.Contains(joined, "install nodejs 22.1.0") || !strings.Contains(joined, "set -u nodejs 22.1.0") {
+		t.Errorf("expected install and set -u for nodejs 22.1.0, got %v", allCalls)
 	}
 }
 
@@ -196,5 +199,35 @@ func TestAsdfManager_PartialAndTotalLookupWarnings(t *testing.T) {
 
 	if _, _, err := mgrAllFail.GetAvailableUpdatesWithWarnings(context.Background()); err == nil || !strings.Contains(err.Error(), "failed to check any asdf tools") {
 		t.Errorf("expected fatal error when all lookups fail, got: %v", err)
+	}
+}
+
+func TestAsdf_ParseCurrentV016AndUnsetRowsAndOffline(t *testing.T) {
+	out := `Name            Version         Source                          Installed
+nodejs          20.12.0         /home/user/.tool-versions       true
+ruby            3.3.0           /home/user/.tool-versions       false
+python          ______          No version is set. Run "asdf..."
+golang          system          /home/user/.tool-versions
+`
+	pkgs, err := parseAsdfCurrent(out)
+	if err != nil {
+		t.Fatalf("parseAsdfCurrent failed: %v", err)
+	}
+	if len(pkgs) != 1 || pkgs[0].Id != "nodejs" || pkgs[0].Version != "20.12.0" {
+		t.Fatalf("expected only installed nodejs 20.12.0, got %+v", pkgs)
+	}
+
+	mgr := NewAsdfManager()
+	mgr.exePath = "asdf"
+	mgr.SetOffline(true)
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("nodejs 20.12.0 /home/user/.tool-versions true\n"))
+			return nil
+		},
+	}
+	updates, warnings, err := mgr.GetAvailableUpdatesWithWarnings(context.Background())
+	if err != nil || len(updates) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0].Error(), "offline mode") {
+		t.Errorf("expected offline warning and 0 updates, got updates=%v warnings=%v err=%v", updates, warnings, err)
 	}
 }

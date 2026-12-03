@@ -157,3 +157,20 @@ func TestRustupManager_UpgradeRoutesSelfUpdate(t *testing.T) {
 		t.Errorf("expected second command 'update stable-x86_64-unknown-linux-gnu', got %q", commands[1])
 	}
 }
+
+func TestRustupManager_OfflineMode(t *testing.T) {
+	mgr := NewRustupManager()
+	mgr.exePath = "rustup"
+	mgr.SetOffline(true)
+	called := false
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			called = true
+			return nil
+		},
+	}
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil || len(updates) != 0 || called {
+		t.Errorf("expected offline skip without calling rustup check, got updates=%v err=%v called=%v", updates, err, called)
+	}
+}

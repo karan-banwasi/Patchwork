@@ -21,7 +21,7 @@ type miseLsEntry struct {
 	Name      string `json:"name"`
 	Version   string `json:"version"`
 	Active    bool   `json:"active"`
-	Installed bool   `json:"installed"`
+	Installed *bool  `json:"installed"`
 }
 
 // ListInstalled runs `mise ls --json` and parses installed mise tools.
@@ -61,6 +61,9 @@ func parseMiseLsJSON(output string) ([]pm.InstalledPackage, error) {
 			return nil, fmt.Errorf("failed to parse mise ls JSON: %w", err)
 		}
 		for _, entry := range list {
+			if entry.Installed != nil && !*entry.Installed {
+				continue
+			}
 			id := strings.TrimSpace(entry.Name)
 			if id == "" || pm.ValidateMiseID(id) != nil {
 				continue
@@ -81,6 +84,9 @@ func parseMiseLsJSON(output string) ([]pm.InstalledPackage, error) {
 				continue
 			}
 			for _, entry := range entries {
+				if entry.Installed != nil && !*entry.Installed {
+					continue
+				}
 				prev, exists := byID[id]
 				if !exists || (entry.Active && !prev.Active) {
 					byID[id] = entry

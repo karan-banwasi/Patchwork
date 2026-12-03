@@ -11,10 +11,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/karan-banwasi/patchwork/internal/version"
 )
 
 var (
@@ -297,13 +300,31 @@ func SetClientOffline(client *http.Client, offline bool) {
 	}
 }
 
+type pypiReleaseFile struct {
+	Yanked bool `json:"yanked"`
+}
+
 type pypiResponse struct {
 	Info struct {
 		Version string `json:"version"`
 	} `json:"info"`
+	Releases map[string][]pypiReleaseFile `json:"releases"`
 }
 
-// FetchPyPILatestVersion queries PyPI's JSON API for the latest released version of pkgName.
+var pypiPrereleaseRegex = regexp.MustCompile(`(?i)(?:^|[0-9._-])(?:(?:alpha|beta|preview|pre|rc|a|b|c)(?:[._-]?[0-9]+)*|dev[0-9]*)(?:\.?post[0-9]+)?$`)
+
+func isPyPIPrerelease(ver string) bool {
+	core := strings.TrimSpace(ver)
+	if core == "" {
+		return false
+	}
+	if before, _, ok := strings.Cut(core, "+"); ok {
+		core = before
+	}
+	return pypiPrereleaseRegex.MatchString(core)
+}
+
+// FetchPyPILatestVersion queries PyPI's JSON API for the latest stable released version of pkgName.
 func FetchPyPILatestVersion(ctx context.Context, client *http.Client, pkgName string) (string, error) {
 	endpoint := fmt.Sprintf("https://pypi.org/pypi/%s/json", url.PathEscape(pkgName))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
@@ -323,5 +344,33 @@ func FetchPyPILatestVersion(ctx context.Context, client *http.Client, pkgName st
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 		return "", fmt.Errorf("invalid json: %w", err)
 	}
-	return strings.TrimSpace(data.Info.Version), nil
+	latest := strings.TrimSpace(data.Info.Version)
+	if latest == "" || !isPyPIPrerelease(latest) || len(data.Releases) == 0 {
+		return latest, nil
+	}
+
+	bestStable := ""
+	for verStr, files := range data.Releases {
+		v := strings.TrimSpace(verStr)
+		if v == "" || isPyPIPrerelease(v) || len(files) == 0 {
+			continue
+		}
+		hasLiveFile := false
+		for _, f := range files {
+			if !f.Yanked {
+				hasLiveFile = true
+				break
+			}
+		}
+		if !hasLiveFile {
+			continue
+		}
+		if bestStable == "" || version.Compare("pip", bestStable, v) < 0 {
+			bestStable = v
+		}
+	}
+	if bestStable != "" {
+		return bestStable, nil
+	}
+	return latest, nil
 }

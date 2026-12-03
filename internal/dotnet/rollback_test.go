@@ -26,7 +26,7 @@ func TestDotnetRollbackPackage(t *testing.T) {
 	if err := mgr.RollbackPackage(context.Background(), "dotnet-ef", "8.0.4"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{"tool", "install", "-g", "dotnet-ef", "--version", "8.0.4"}
+	want := []string{"tool", "update", "-g", "dotnet-ef", "--version", "8.0.4", "--allow-downgrade"}
 	if !reflect.DeepEqual(mock.args, want) {
 		t.Errorf("args = %v, want %v", mock.args, want)
 	}

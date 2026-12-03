@@ -91,7 +91,7 @@ func (c *CargoManager) InstallPackage(ctx context.Context, id, version string) e
 
 	args := []string{"install", id}
 	if version != "" {
-		args = append(args, "--version", version)
+		args = append(args, "--version", exactCargoVersionArg(version))
 	}
 	if err := runner.Run(ctx, exe, args, c.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("cargo install failed for %s: %w", id, err)

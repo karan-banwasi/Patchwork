@@ -78,11 +78,14 @@ func (a *AsdfManager) InstallPackage(ctx context.Context, id, version string) er
 	}
 
 	ver := version
-	if ver == "" {
-		ver = "latest"
+	if ver == "" || ver == "latest" {
+		ver = resolveLatestAsdfVersion(ctx, runner, exe, id)
 	}
 	if err := runner.Run(ctx, exe, []string{"install", id, ver}, a.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("asdf install failed for %s: %w", id, err)
+	}
+	if err := activateVersion(ctx, runner, exe, id, ver, a.stdin, stdout, stderr); err != nil {
+		return err
 	}
 	return nil
 }

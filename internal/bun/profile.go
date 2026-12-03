@@ -29,6 +29,9 @@ func (b *BunManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, 
 	var stdout, stderr bytes.Buffer
 	if err := runner.Run(ctx, exe, []string{"pm", "ls", "-g"}, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
+		if isBunMissingManifest(stdout.String(), errMsg) {
+			return []pm.InstalledPackage{}, nil
+		}
 		if errMsg != "" {
 			return nil, fmt.Errorf("bun pm ls -g failed: %w (%s)", err, errMsg)
 		}

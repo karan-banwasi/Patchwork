@@ -79,3 +79,19 @@ func TestNpmManager_GetAvailableUpdates_ErrorSurfaced(t *testing.T) {
 		t.Fatalf("expected npm outdated failure error, got: %v", err)
 	}
 }
+
+func TestNpmManager_OfflineMode(t *testing.T) {
+	mgr := NewNpmManager()
+	mgr.SetOffline(true)
+	called := false
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			called = true
+			return nil
+		},
+	}
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil || len(updates) != 0 || called {
+		t.Errorf("expected offline skip without executing npm, got updates=%v err=%v called=%v", updates, err, called)
+	}
+}

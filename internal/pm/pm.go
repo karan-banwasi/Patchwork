@@ -12,6 +12,44 @@ import (
 	"time"
 )
 
+// LookPath resolves an executable from unixNames on Unix platforms (preventing WSL PATH interop
+// from shadowing Linux binaries with Windows .cmd/.bat/.exe files) or winNames followed by
+// unixNames on Windows.
+func LookPath(unixNames, winNames []string) (string, error) {
+	return LookPathForOS(runtime.GOOS, unixNames, winNames)
+}
+
+// LookPathForOS resolves the first available executable name for the specified GOOS.
+func LookPathForOS(goos string, unixNames, winNames []string) (string, error) {
+	for _, name := range lookPathCandidates(goos, unixNames, winNames) {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+func lookPathCandidates(goos string, unixNames, winNames []string) []string {
+	if goos == "windows" {
+		seen := make(map[string]struct{}, len(winNames)+len(unixNames))
+		out := make([]string, 0, len(winNames)+len(unixNames))
+		for _, n := range winNames {
+			if _, ok := seen[n]; !ok {
+				seen[n] = struct{}{}
+				out = append(out, n)
+			}
+		}
+		for _, n := range unixNames {
+			if _, ok := seen[n]; !ok {
+				seen[n] = struct{}{}
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return append([]string(nil), unixNames...)
+}
+
 // InstalledPackage represents an installed package reported by a package manager.
 type InstalledPackage struct {
 	Name        string `json:"name"`

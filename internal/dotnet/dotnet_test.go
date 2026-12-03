@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -202,5 +205,53 @@ func TestDotnet_Version(t *testing.T) {
 	}
 	if ver != "8.0.404" {
 		t.Errorf("expected version 8.0.404, got %q", ver)
+	}
+}
+
+func TestDotnet_ParseToolListIgnoresNoticesAndUsesTake50(t *testing.T) {
+	listOut := `Package Id      Version      Commands
+--------------------------------------
+dotnet-ef       8.0.4        dotnet-ef
+Note: newer runtime versions are available
+`
+	tools := parseDotnetToolList(listOut)
+	if len(tools) != 1 || tools[0].Id != "dotnet-ef" {
+		t.Fatalf("expected only dotnet-ef, got %+v", tools)
+	}
+
+	binDir := t.TempDir()
+	binName := "dotnet"
+	if runtime.GOOS == "windows" {
+		binName = "dotnet.exe"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, binName), []byte(""), 0755); err != nil {
+		t.Fatalf("failed to create dummy dotnet: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var searchArgs []string
+	mgr := NewDotnetManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) >= 1 && args[0] == "--list-sdks" {
+				_, _ = stdout.Write([]byte("8.0.404 [C:\\Program Files\\dotnet\\sdk]\n"))
+			} else if len(args) >= 2 && args[1] == "list" {
+				_, _ = stdout.Write([]byte(listOut))
+			} else if len(args) >= 2 && args[1] == "search" {
+				searchArgs = append([]string(nil), args...)
+				_, _ = stdout.Write([]byte("Package ID   Latest Version\n---\ndotnet-ef 8.0.5\n"))
+			}
+			return nil
+		},
+	}
+	updates, _, err := mgr.GetAvailableUpdatesWithWarnings(context.Background())
+	if err != nil {
+		t.Fatalf("GetAvailableUpdatesWithWarnings failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].AvailableVersion != "8.0.5" {
+		t.Fatalf("expected dotnet-ef 8.0.5 update, got %+v", updates)
+	}
+	if strings.Join(searchArgs, " ") != "tool search dotnet-ef --take 50" {
+		t.Errorf("expected --take 50 search args, got %v", searchArgs)
 	}
 }

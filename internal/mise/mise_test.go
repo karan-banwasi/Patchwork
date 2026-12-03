@@ -74,8 +74,8 @@ func TestMiseManager_Cleanup(t *testing.T) {
 		t.Fatalf("cleanup failed: %v", err)
 	}
 	joined := strings.Join(capturedArgs, " ")
-	if !strings.Contains(joined, "prune") {
-		t.Errorf("expected prune, got %v", capturedArgs)
+	if !strings.Contains(joined, "prune --yes") {
+		t.Errorf("expected prune --yes, got %v", capturedArgs)
 	}
 }
 

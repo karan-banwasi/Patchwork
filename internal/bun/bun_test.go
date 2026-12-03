@@ -174,3 +174,58 @@ func TestBunManager_ListFailure(t *testing.T) {
 		t.Errorf("expected error to contain stderr, got: %v", err)
 	}
 }
+
+func TestBun_ScopedPackagesGlobalNameTildeAndEmptyStore(t *testing.T) {
+	// 1. Parser accepts Windows root header, global-agent, @global/cli, and '~' packages
+	winOutput := "C:\\Users\\test\\.bun\\install\\global node_modules (3)\r\n├── global-agent@3.0.0\r\n├── @global/cli@1.2.3\r\n└── pkg~extra@2.0.0\r\n"
+	parsed, err := parseBunGlobalList(winOutput)
+	if err != nil {
+		t.Fatalf("parseBunGlobalList failed: %v", err)
+	}
+	if len(parsed) != 3 {
+		t.Fatalf("expected 3 packages (not dropping 'global'), got %d: %+v", len(parsed), parsed)
+	}
+
+	// 2. fetchNpmLatestVersion queries /@scope%2Fpkg root doc and dist-tags.latest
+	var gotURL, gotAccept string
+	client := &http.Client{
+		Transport: &mockTransport{
+			roundTripFunc: func(req *http.Request) (*http.Response, error) {
+				gotURL = req.URL.String()
+				gotAccept = req.Header.Get("Accept")
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"dist-tags":{"latest":"1.9.4"}}`)),
+				}, nil
+			},
+		},
+	}
+	latest, err := fetchNpmLatestVersion(context.Background(), client, "@biomejs/biome")
+	if err != nil {
+		t.Fatalf("fetchNpmLatestVersion failed: %v", err)
+	}
+	if latest != "1.9.4" {
+		t.Errorf("expected latest 1.9.4, got %q", latest)
+	}
+	if gotURL != "https://registry.npmjs.org/@biomejs%2Fbiome" {
+		t.Errorf("unexpected npm registry URL: %q", gotURL)
+	}
+	if gotAccept != "application/vnd.npm.install-v1+json" {
+		t.Errorf("unexpected Accept header: %q", gotAccept)
+	}
+
+	// 3. Fresh install missing package.json returns empty slice without error
+	mgr := NewBunManager()
+	mgr.exePath = "bun"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			stderr.Write([]byte("error: No package.json was found"))
+			return errors.New("exit status 1")
+		},
+	}
+	updates, warnings, err := mgr.GetAvailableUpdatesWithWarnings(context.Background())
+	if err != nil || len(updates) != 0 || len(warnings) != 0 {
+		t.Errorf("expected empty updates with no error on missing package.json, got updates=%v warnings=%v err=%v", updates, warnings, err)
+	}
+}

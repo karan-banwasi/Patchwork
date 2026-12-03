@@ -15,11 +15,13 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*MiseManager)(nil)
-	_ pm.Locator        = (*MiseManager)(nil)
-	_ pm.Cleaner        = (*MiseManager)(nil)
-	_ pm.BulkUpgrader   = (*MiseManager)(nil)
-	_ pm.IOConfigurable = (*MiseManager)(nil)
+	_ pm.Manager             = (*MiseManager)(nil)
+	_ pm.Locator             = (*MiseManager)(nil)
+	_ pm.Cleaner             = (*MiseManager)(nil)
+	_ pm.BulkUpgrader        = (*MiseManager)(nil)
+	_ pm.IOConfigurable      = (*MiseManager)(nil)
+	_ pm.OfflineConfigurable = (*MiseManager)(nil)
+	_ pm.NetworkDependent    = (*MiseManager)(nil)
 )
 
 // MiseManager implements the pm.Manager interface for mise-en-place runtime tools.
@@ -29,6 +31,7 @@ type MiseManager struct {
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
+	offline bool
 }
 
 func NewMiseManager() *MiseManager {
@@ -37,6 +40,14 @@ func NewMiseManager() *MiseManager {
 		stdout: io.Discard,
 		stderr: io.Discard,
 	}
+}
+
+func (m *MiseManager) SetOffline(offline bool) {
+	m.offline = offline
+}
+
+func (m *MiseManager) RequiresNetwork() bool {
+	return true
 }
 
 func (m *MiseManager) Name() string {
@@ -69,10 +80,8 @@ func (m *MiseManager) Path() (string, error) {
 	if m.exePath != "" {
 		return m.exePath, nil
 	}
-	for _, name := range []string{"mise.exe", "mise"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"mise"}, []string{"mise.exe", "mise"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("mise executable not found")
 }
@@ -108,7 +117,7 @@ func (m *MiseManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writ
 		runner = pm.ExecRunner{}
 	}
 	fmt.Fprintln(out, "--- Pruning unused mise runtimes ---")
-	return runner.Run(ctx, exe, []string{"prune"}, m.stdin, out, errOut)
+	return runner.Run(ctx, exe, []string{"prune", "--yes"}, m.stdin, out, errOut)
 }
 
 func (m *MiseManager) UpgradePackage(ctx context.Context, id string) error {
@@ -149,6 +158,9 @@ func (m *MiseManager) UpgradePackages(ctx context.Context, ids []string) error {
 }
 
 func (m *MiseManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if m.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := m.Path()
 	if err != nil {
 		return nil, err

@@ -324,3 +324,52 @@ func TestClient_PatchworkOfflineEnvAndCalculateDelay(t *testing.T) {
 		t.Errorf("expected 503 Retry-After=2 to return 2s, got %s", d)
 	}
 }
+
+func TestFetchPyPILatestVersion_SkipsPrereleaseAndYanked(t *testing.T) {
+	payload := `{
+		"info": {"version": "2.0.0a1"},
+		"releases": {
+			"1.8.0": [{"yanked": false}],
+			"1.9.0": [{"yanked": false}],
+			"1.9.1": [{"yanked": true}],
+			"2.0.0a1": [{"yanked": false}]
+		}
+	}`
+	client := NewClient(WithTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(payload)),
+		}, nil
+	})))
+
+	got, err := FetchPyPILatestVersion(context.Background(), client, "demo")
+	if err != nil {
+		t.Fatalf("FetchPyPILatestVersion failed: %v", err)
+	}
+	if got != "1.9.0" {
+		t.Errorf("expected highest non-yanked stable release 1.9.0, got %q", got)
+	}
+
+	// Prerelease-only package falls back to info.version
+	preOnlyPayload := `{
+		"info": {"version": "0.1.0rc1"},
+		"releases": {
+			"0.1.0rc1": [{"yanked": false}]
+		}
+	}`
+	clientPreOnly := NewClient(WithTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(preOnlyPayload)),
+		}, nil
+	})))
+	gotPre, err := FetchPyPILatestVersion(context.Background(), clientPreOnly, "preonly")
+	if err != nil {
+		t.Fatalf("FetchPyPILatestVersion pre-only failed: %v", err)
+	}
+	if gotPre != "0.1.0rc1" {
+		t.Errorf("expected fallback 0.1.0rc1, got %q", gotPre)
+	}
+}

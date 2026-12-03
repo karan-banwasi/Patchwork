@@ -4,12 +4,21 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 )
+
+type mockTransport struct {
+	roundTripFunc func(req *http.Request) (*http.Response, error)
+}
+
+func (m *mockTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return m.roundTripFunc(req)
+}
 
 type mockRunner struct {
 	runFunc func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error
@@ -70,5 +79,32 @@ func TestCargo_ListFailurePropagatesError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "cargo config corrupted") {
 		t.Errorf("expected error message to contain stderr output, got: %v", err)
+	}
+}
+
+func TestCargo_DoesNotFallBackToPrereleaseNewestVersion(t *testing.T) {
+	var requestedURL string
+	mgr := NewCargoManager()
+	mgr.SetHTTPClient(&http.Client{
+		Transport: &mockTransport{
+			roundTripFunc: func(req *http.Request) (*http.Response, error) {
+				requestedURL = req.URL.String()
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"crate":{"max_stable_version":"","newest_version":"2.0.0-alpha.1"}}`)),
+				}, nil
+			},
+		},
+	})
+	latest, err := fetchCratesIOLatestVersion(context.Background(), mgr.client, "my_crate")
+	if err != nil {
+		t.Fatalf("fetchCratesIOLatestVersion failed: %v", err)
+	}
+	if latest != "" {
+		t.Errorf("expected empty latest when max_stable_version is empty, got %q", latest)
+	}
+	if requestedURL != "https://crates.io/api/v1/crates/my_crate" {
+		t.Errorf("unexpected URL: %q", requestedURL)
 	}
 }

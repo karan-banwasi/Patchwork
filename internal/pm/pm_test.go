@@ -62,3 +62,15 @@ func TestStripANSI(t *testing.T) {
 		})
 	}
 }
+
+func TestLookPathCandidates(t *testing.T) {
+	linuxGot := lookPathCandidates("linux", []string{"npm"}, []string{"npm.cmd", "npm.exe", "npm"})
+	if !reflect.DeepEqual(linuxGot, []string{"npm"}) {
+		t.Errorf("linux candidates = %v, want [npm]", linuxGot)
+	}
+
+	winGot := lookPathCandidates("windows", []string{"npm"}, []string{"npm.cmd", "npm.exe", "npm"})
+	if !reflect.DeepEqual(winGot, []string{"npm.cmd", "npm.exe", "npm"}) {
+		t.Errorf("windows candidates = %v, want [npm.cmd npm.exe npm]", winGot)
+	}
+}

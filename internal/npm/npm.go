@@ -15,18 +15,21 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*NpmManager)(nil)
-	_ pm.Locator        = (*NpmManager)(nil)
-	_ pm.Cleaner        = (*NpmManager)(nil)
-	_ pm.IOConfigurable = (*NpmManager)(nil)
+	_ pm.Manager             = (*NpmManager)(nil)
+	_ pm.Locator             = (*NpmManager)(nil)
+	_ pm.Cleaner             = (*NpmManager)(nil)
+	_ pm.IOConfigurable      = (*NpmManager)(nil)
+	_ pm.OfflineConfigurable = (*NpmManager)(nil)
+	_ pm.NetworkDependent    = (*NpmManager)(nil)
 )
 
 // NpmManager implements the pm.Manager interface for global npm packages.
 type NpmManager struct {
-	runner pm.Runner
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	runner  pm.Runner
+	stdin   io.Reader
+	stdout  io.Writer
+	stderr  io.Writer
+	offline bool
 }
 
 func NewNpmManager() *NpmManager {
@@ -35,6 +38,14 @@ func NewNpmManager() *NpmManager {
 		stdout: io.Discard,
 		stderr: io.Discard,
 	}
+}
+
+func (n *NpmManager) SetOffline(offline bool) {
+	n.offline = offline
+}
+
+func (n *NpmManager) RequiresNetwork() bool {
+	return true
 }
 
 func (n *NpmManager) Name() string {
@@ -98,10 +109,8 @@ func (n *NpmManager) IsAvailable(ctx context.Context) bool {
 }
 
 func npmPath() (string, error) {
-	for _, name := range []string{"npm.cmd", "npm.exe", "npm"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return p, nil
-		}
+	if p, err := pm.LookPath([]string{"npm"}, []string{"npm.cmd", "npm.exe", "npm"}); err == nil {
+		return p, nil
 	}
 	return "", fmt.Errorf("npm executable not found")
 }
@@ -113,6 +122,9 @@ type npmOutdatedEntry struct {
 }
 
 func (n *NpmManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if n.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := n.resolveExe()
 	if err != nil {
 		return nil, err

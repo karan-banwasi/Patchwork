@@ -61,7 +61,7 @@ func TestCargo_InstallPackage(t *testing.T) {
 	if err := mgr.InstallPackage(context.Background(), "ripgrep", "14.1.0"); err != nil {
 		t.Fatalf("InstallPackage failed: %v", err)
 	}
-	if strings.Join(mock.ranArgs, " ") != "install ripgrep --version 14.1.0" {
+	if strings.Join(mock.ranArgs, " ") != "install ripgrep --version =14.1.0" {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
 	}
 

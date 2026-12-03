@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -108,12 +109,23 @@ func (c *CargoManager) IsAvailable(ctx context.Context) bool {
 }
 
 func cargoPath() (string, error) {
-	for _, name := range []string{"cargo.exe", "cargo"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"cargo"}, []string{"cargo.exe", "cargo"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("cargo executable not found")
+}
+
+func exactCargoVersionArg(ver string) string {
+	trimmed := strings.TrimSpace(ver)
+	if trimmed == "" {
+		return trimmed
+	}
+	switch trimmed[0] {
+	case '=', '^', '~', '<', '>':
+		return trimmed
+	default:
+		return "=" + trimmed
+	}
 }
 
 // Example header line in `cargo install --list`:
@@ -151,8 +163,8 @@ type cratesIOResponse struct {
 }
 
 func fetchCratesIOLatestVersion(ctx context.Context, client *http.Client, crateName string) (string, error) {
-	url := fmt.Sprintf("https://crates.io/api/v1/crates/%s", crateName)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	endpoint := fmt.Sprintf("https://crates.io/api/v1/crates/%s", url.PathEscape(crateName))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
 	}
@@ -169,10 +181,8 @@ func fetchCratesIOLatestVersion(ctx context.Context, client *http.Client, crateN
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 		return "", fmt.Errorf("invalid response: %w", err)
 	}
-	if data.Crate.MaxStableVersion != "" {
-		return strings.TrimSpace(data.Crate.MaxStableVersion), nil
-	}
-	return strings.TrimSpace(data.Crate.NewestVersion), nil
+	// Do not fall back to prerelease newest_version: cargo install <id> cannot install prereleases without an explicit version.
+	return strings.TrimSpace(data.Crate.MaxStableVersion), nil
 }
 
 // GetAvailableUpdatesWithWarnings queries crates.io and collects partial failure warnings.

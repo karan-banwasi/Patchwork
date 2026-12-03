@@ -2,6 +2,7 @@ package vscode
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -156,5 +157,71 @@ func TestVSCodeManager_ListFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "fatal vscode error") {
 		t.Errorf("expected error to contain stderr, got: %v", err)
+	}
+}
+
+func TestVSCode_SkipsMarketplacePrereleaseAndSupportsOpenVSX(t *testing.T) {
+	// 1. Marketplace Flags == 17 and skips PreRelease="true" Versions[0]
+	var gotFlags int
+	client := &http.Client{
+		Transport: &mockTransport{
+			roundTripFunc: func(req *http.Request) (*http.Response, error) {
+				var q marketplaceQueryRequest
+				_ = json.NewDecoder(req.Body).Decode(&q)
+				gotFlags = q.Flags
+				body := `{"results":[{"extensions":[{"versions":[` +
+					`{"version":"2024.5.1000","properties":[{"key":"Microsoft.VisualStudio.Code.PreRelease","value":"true"}]},` +
+					`{"version":"2024.4.0","properties":[{"key":"Microsoft.VisualStudio.Code.PreRelease","value":"false"}]}` +
+					`]}]}]}`
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(body)),
+				}, nil
+			},
+		},
+	}
+	latest, err := fetchMarketplaceLatestVersion(context.Background(), client, "ms-python.python")
+	if err != nil {
+		t.Fatalf("fetchMarketplaceLatestVersion failed: %v", err)
+	}
+	if gotFlags != 17 {
+		t.Errorf("expected Marketplace Flags=17, got %d", gotFlags)
+	}
+	if latest != "2024.4.0" {
+		t.Errorf("expected stable version 2024.4.0 skipping pre-release, got %q", latest)
+	}
+
+	// 2. VSCodium routes through Open VSX API
+	var openVSXHost string
+	mgr := NewVSCodeManager()
+	mgr.exePath = "codium"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("golang.go@0.41.0\n"))
+			return nil
+		},
+	}
+	mgr.SetHTTPClient(&http.Client{
+		Transport: &mockTransport{
+			roundTripFunc: func(req *http.Request) (*http.Response, error) {
+				openVSXHost = req.URL.Host
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"version":"0.42.0","preRelease":false}`)),
+				}, nil
+			},
+		},
+	})
+	updates, _, err := mgr.GetAvailableUpdatesWithWarnings(context.Background())
+	if err != nil {
+		t.Fatalf("GetAvailableUpdatesWithWarnings for codium failed: %v", err)
+	}
+	if openVSXHost != "open-vsx.org" {
+		t.Errorf("expected Open VSX host for codium, got %q", openVSXHost)
+	}
+	if len(updates) != 1 || updates[0].AvailableVersion != "0.42.0" {
+		t.Errorf("expected golang.go update to 0.42.0, got %+v", updates)
 	}
 }

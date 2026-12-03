@@ -42,3 +42,38 @@ func TestAsdfRollbackPackage(t *testing.T) {
 		t.Errorf("expected error for flag-injected version")
 	}
 }
+
+func TestAsdfRollback_FallsBackToGlobal(t *testing.T) {
+	var calls []string
+	mgr := &AsdfManager{
+		exePath: "asdf",
+		runner: &mockRollbackRunnerFn{
+			fn: func(args []string) error {
+				calls = append(calls, args[0])
+				if len(args) >= 2 && args[0] == "set" {
+					return &mockErr{"unknown command set"}
+				}
+				return nil
+			},
+		},
+	}
+	if err := mgr.RollbackPackage(context.Background(), "nodejs", "20.11.0"); err != nil {
+		t.Fatalf("expected fallback to asdf global to succeed, got: %v", err)
+	}
+	want := []string{"install", "set", "global"}
+	if !reflect.DeepEqual(calls, want) {
+		t.Errorf("expected install -> set -> global fallback, got %v", calls)
+	}
+}
+
+type mockErr struct{ s string }
+
+func (e *mockErr) Error() string { return e.s }
+
+type mockRollbackRunnerFn struct {
+	fn func(args []string) error
+}
+
+func (m *mockRollbackRunnerFn) Run(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+	return m.fn(args)
+}

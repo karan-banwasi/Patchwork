@@ -44,8 +44,5 @@ func (a *AsdfManager) RollbackPackage(ctx context.Context, id, targetVersion str
 	if err := runner.Run(ctx, exe, []string{"install", id, targetVersion}, a.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("asdf install failed for %s %s: %w", id, targetVersion, err)
 	}
-	if err := runner.Run(ctx, exe, []string{"set", "-u", id, targetVersion}, a.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("asdf set -u failed for %s %s: %w", id, targetVersion, err)
-	}
-	return nil
+	return activateVersion(ctx, runner, exe, id, targetVersion, a.stdin, stdout, stderr)
 }

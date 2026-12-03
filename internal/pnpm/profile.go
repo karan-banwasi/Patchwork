@@ -37,6 +37,9 @@ func (p *PnpmManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage,
 	var stdout, stderr bytes.Buffer
 	if err := runner.Run(ctx, exe, []string{"list", "-g", "--depth=0", "--json"}, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
+		if isPnpmNoPkgManifest(errMsg) {
+			return []pm.InstalledPackage{}, nil
+		}
 		if errMsg != "" {
 			return nil, fmt.Errorf("pnpm list failed: %w (%s)", err, errMsg)
 		}

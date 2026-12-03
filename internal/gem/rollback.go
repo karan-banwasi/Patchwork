@@ -44,5 +44,8 @@ func (g *GemManager) RollbackPackage(ctx context.Context, id, targetVersion stri
 	if err := runner.Run(ctx, exe, []string{"install", id, "-v", targetVersion}, g.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("gem rollback failed for %s@%s: %w", id, targetVersion, err)
 	}
+	if err := runner.Run(ctx, exe, []string{"uninstall", id, "-v", ">" + targetVersion, "--executables", "--force"}, g.stdin, stdout, stderr); err != nil {
+		return fmt.Errorf("gem rollback uninstall newer versions failed for %s@%s: %w", id, targetVersion, err)
+	}
 	return nil
 }

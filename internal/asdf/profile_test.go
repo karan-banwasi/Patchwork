@@ -9,14 +9,14 @@ import (
 )
 
 type mockProfileRunner struct {
-	ranArgs []string
+	allArgs [][]string
 	stdout  string
 	stderr  string
 	err     error
 }
 
 func (m *mockProfileRunner) Run(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	m.ranArgs = append([]string(nil), args...)
+	m.allArgs = append(m.allArgs, append([]string(nil), args...))
 	if stdout != nil && m.stdout != "" {
 		_, _ = stdout.Write([]byte(m.stdout))
 	}
@@ -64,15 +64,16 @@ func TestAsdf_InstallPackage(t *testing.T) {
 	if err := mgr.InstallPackage(context.Background(), "nodejs", "20.12.0"); err != nil {
 		t.Fatalf("InstallPackage failed: %v", err)
 	}
-	if strings.Join(mock.ranArgs, " ") != "install nodejs 20.12.0" {
-		t.Errorf("unexpected args: %v", mock.ranArgs)
+	if len(mock.allArgs) != 2 || strings.Join(mock.allArgs[0], " ") != "install nodejs 20.12.0" || strings.Join(mock.allArgs[1], " ") != "set -u nodejs 20.12.0" {
+		t.Errorf("unexpected args: %v", mock.allArgs)
 	}
 
+	mock.allArgs = nil
 	if err := mgr.InstallPackage(context.Background(), "nodejs", ""); err != nil {
 		t.Fatalf("InstallPackage without version failed: %v", err)
 	}
-	if strings.Join(mock.ranArgs, " ") != "install nodejs latest" {
-		t.Errorf("unexpected args: %v", mock.ranArgs)
+	if len(mock.allArgs) != 3 || strings.Join(mock.allArgs[1], " ") != "install nodejs latest" || strings.Join(mock.allArgs[2], " ") != "set -u nodejs latest" {
+		t.Errorf("unexpected args: %v", mock.allArgs)
 	}
 
 	if err := mgr.InstallPackage(context.Background(), "-bad", ""); err == nil {

@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -122,10 +121,8 @@ func isNoSDKError(msg string) bool {
 }
 
 func dotnetPath() (string, error) {
-	for _, name := range []string{"dotnet.exe", "dotnet"} {
-		if p, err := exec.LookPath(name); err == nil {
-			return p, nil
-		}
+	if p, err := pm.LookPath([]string{"dotnet"}, []string{"dotnet.exe", "dotnet"}); err == nil {
+		return p, nil
 	}
 	return "", fmt.Errorf("dotnet executable not found")
 }
@@ -181,7 +178,7 @@ func (d *DotnetManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]
 			defer func() { <-sem }()
 
 			var sOut, sErr bytes.Buffer
-			if err := runner.Run(ctx, exe, []string{"tool", "search", t.Id, "--take", "5"}, nil, &sOut, &sErr); err != nil {
+			if err := runner.Run(ctx, exe, []string{"tool", "search", t.Id, "--take", "50"}, nil, &sOut, &sErr); err != nil {
 				errMsg := strings.TrimSpace(sErr.String())
 				mu.Lock()
 				if errMsg != "" {
@@ -241,7 +238,7 @@ func parseDotnetToolList(output string) []pm.PackageUpdate {
 			continue
 		}
 		fields := strings.Fields(trimmed)
-		if len(fields) >= 2 && pm.ValidateDotnetID(fields[0]) == nil {
+		if len(fields) >= 3 && pm.ValidateDotnetID(fields[0]) == nil && len(fields[1]) > 0 && fields[1][0] >= '0' && fields[1][0] <= '9' {
 			tools = append(tools, pm.PackageUpdate{
 				Name:        fields[0],
 				Id:          fields[0],

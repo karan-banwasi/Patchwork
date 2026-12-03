@@ -15,11 +15,13 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*PnpmManager)(nil)
-	_ pm.Locator        = (*PnpmManager)(nil)
-	_ pm.Cleaner        = (*PnpmManager)(nil)
-	_ pm.BulkUpgrader   = (*PnpmManager)(nil)
-	_ pm.IOConfigurable = (*PnpmManager)(nil)
+	_ pm.Manager             = (*PnpmManager)(nil)
+	_ pm.Locator             = (*PnpmManager)(nil)
+	_ pm.Cleaner             = (*PnpmManager)(nil)
+	_ pm.BulkUpgrader        = (*PnpmManager)(nil)
+	_ pm.IOConfigurable      = (*PnpmManager)(nil)
+	_ pm.OfflineConfigurable = (*PnpmManager)(nil)
+	_ pm.NetworkDependent    = (*PnpmManager)(nil)
 )
 
 // PnpmManager implements the pm.Manager interface for pnpm global packages.
@@ -29,6 +31,7 @@ type PnpmManager struct {
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
+	offline bool
 }
 
 func NewPnpmManager() *PnpmManager {
@@ -37,6 +40,14 @@ func NewPnpmManager() *PnpmManager {
 		stdout: io.Discard,
 		stderr: io.Discard,
 	}
+}
+
+func (p *PnpmManager) SetOffline(offline bool) {
+	p.offline = offline
+}
+
+func (p *PnpmManager) RequiresNetwork() bool {
+	return true
 }
 
 func (p *PnpmManager) Name() string {
@@ -69,10 +80,8 @@ func (p *PnpmManager) Path() (string, error) {
 	if p.exePath != "" {
 		return p.exePath, nil
 	}
-	for _, name := range []string{"pnpm.cmd", "pnpm.exe", "pnpm.bat", "pnpm"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"pnpm"}, []string{"pnpm.cmd", "pnpm.exe", "pnpm.bat", "pnpm"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("pnpm executable not found")
 }
@@ -141,14 +150,22 @@ func (p *PnpmManager) UpgradePackages(ctx context.Context, ids []string) error {
 		stderr = io.Discard
 	}
 
-	args := append([]string{"update", "-g"}, ids...)
+	args := append([]string{"update", "-g", "--latest"}, ids...)
 	if err := runner.Run(ctx, exe, args, p.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("pnpm update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
 }
 
+func isPnpmNoPkgManifest(errMsg string) bool {
+	return strings.Contains(errMsg, "ERR_PNPM_NO_PKG_MANIFEST") ||
+		strings.Contains(strings.ToLower(errMsg), "no package.json")
+}
+
 func (p *PnpmManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if p.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := p.Path()
 	if err != nil {
 		return nil, err
@@ -162,8 +179,11 @@ func (p *PnpmManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpda
 	err = runner.Run(ctx, exe, []string{"outdated", "-g", "--format", "json"}, nil, &stdout, &stderr)
 	// pnpm outdated returns exit code 1 if packages are outdated
 	output := stdout.String()
+	errMsg := strings.TrimSpace(stderr.String())
+	if err != nil && isPnpmNoPkgManifest(errMsg) {
+		return []pm.PackageUpdate{}, nil
+	}
 	if err != nil && strings.TrimSpace(output) == "" {
-		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg != "" {
 			return nil, fmt.Errorf("pnpm outdated failed: %w (%s)", err, errMsg)
 		}
@@ -185,18 +205,37 @@ func parsePnpmOutdatedJSON(output string) ([]pm.PackageUpdate, error) {
 		return []pm.PackageUpdate{}, nil
 	}
 
-	var data map[string]pnpmOutdatedEntry
-	if err := json.Unmarshal([]byte(output), &data); err != nil {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(output), &raw); err != nil {
 		return nil, fmt.Errorf("failed to parse pnpm outdated JSON: %w", err)
+	}
+	if errObj, hasErr := raw["error"]; hasErr {
+		return nil, fmt.Errorf("pnpm outdated returned error: %s", strings.TrimSpace(string(errObj)))
+	}
+	if codeRaw, hasCode := raw["code"]; hasCode {
+		var codeStr string
+		if json.Unmarshal(codeRaw, &codeStr) == nil && strings.HasPrefix(codeStr, "ERR_PNPM_") {
+			if isPnpmNoPkgManifest(codeStr) {
+				return []pm.PackageUpdate{}, nil
+			}
+			return nil, fmt.Errorf("pnpm outdated returned error code: %s", codeStr)
+		}
 	}
 
 	var updates []pm.PackageUpdate
-	for name, entry := range data {
+	for name, msg := range raw {
 		if pm.ValidateNpmID(name) != nil {
+			continue
+		}
+		var entry pnpmOutdatedEntry
+		if err := json.Unmarshal(msg, &entry); err != nil {
 			continue
 		}
 		curVer := strings.TrimSpace(entry.Current)
 		availVer := strings.TrimSpace(entry.Latest)
+		if availVer == "" {
+			availVer = strings.TrimSpace(entry.Wanted)
+		}
 		if curVer != "" && availVer != "" && version.IsUpgrade("pnpm", curVer, availVer) {
 			updates = append(updates, pm.PackageUpdate{
 				Name:             name,

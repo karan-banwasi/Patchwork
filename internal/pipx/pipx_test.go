@@ -162,3 +162,45 @@ func TestPipxManager_ListFailure(t *testing.T) {
 		t.Errorf("expected error to contain stderr, got: %v", err)
 	}
 }
+
+func TestPipx_SuffixedVenvAndSkipsLocalVCSSpecs(t *testing.T) {
+	jsonOut := `{
+		"pipx_spec_version": "0.1",
+		"venvs": {
+			"black_v2": {"metadata": {"main_package": {"package": "black", "package_version": "24.1.0", "package_or_url": "black"}}},
+			"my-local-tool": {"metadata": {"main_package": {"package": "my-local-tool", "package_version": "0.1.0", "package_or_url": "/tmp/my-local-tool"}}},
+			"my-git-tool": {"metadata": {"main_package": {"package": "my-git-tool", "package_version": "0.2.0", "package_or_url": "git+https://github.com/org/repo.git"}}}
+		}
+	}`
+	var queried []string
+	mgr := NewPipxManager()
+	mgr.exePath = "pipx"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte(jsonOut))
+			return nil
+		},
+	}
+	mgr.SetHTTPClient(&http.Client{
+		Transport: &mockTransport{
+			roundTripFunc: func(req *http.Request) (*http.Response, error) {
+				queried = append(queried, req.URL.Path)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"info":{"version":"24.10.0"}}`)),
+				}, nil
+			},
+		},
+	})
+	updates, _, err := mgr.GetAvailableUpdatesWithWarnings(context.Background())
+	if err != nil {
+		t.Fatalf("GetAvailableUpdatesWithWarnings failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "black_v2" || updates[0].Name != "black" {
+		t.Fatalf("expected suffixed venv update Id=black_v2 Name=black, got %+v", updates)
+	}
+	if len(queried) != 1 || queried[0] != "/pypi/black/json" {
+		t.Errorf("expected only PyPI package 'black' queried (skipping local/git), got %v", queried)
+	}
+}

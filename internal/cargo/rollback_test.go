@@ -26,7 +26,7 @@ func TestCargoRollbackPackage(t *testing.T) {
 	if err := mgr.RollbackPackage(context.Background(), "ripgrep", "14.1.0"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	want := []string{"install", "ripgrep", "--version", "14.1.0", "--force"}
+	want := []string{"install", "ripgrep", "--version", "=14.1.0", "--force"}
 	if !reflect.DeepEqual(mock.args, want) {
 		t.Errorf("args = %v, want %v", mock.args, want)
 	}

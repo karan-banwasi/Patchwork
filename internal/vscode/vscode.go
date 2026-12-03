@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -92,10 +94,10 @@ func (v *VSCodeManager) Path() (string, error) {
 	if v.exePath != "" {
 		return v.exePath, nil
 	}
-	for _, name := range []string{"code.cmd", "code.exe", "code", "code-insiders.cmd", "code-insiders", "codium"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	unixNames := []string{"code", "code-insiders", "codium"}
+	winNames := []string{"code.cmd", "code.exe", "code", "code-insiders.cmd", "code-insiders.exe", "code-insiders", "codium.cmd", "codium.exe", "codium"}
+	if path, err := pm.LookPath(unixNames, winNames); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("vscode (code) executable not found")
 }
@@ -210,14 +212,39 @@ type marketplaceCriteria struct {
 	Value      string `json:"value"`
 }
 
+type marketplaceVersionProperty struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
 type marketplaceResponse struct {
 	Results []struct {
 		Extensions []struct {
 			Versions []struct {
-				Version string `json:"version"`
+				Version    string                       `json:"version"`
+				Properties []marketplaceVersionProperty `json:"properties"`
 			} `json:"versions"`
 		} `json:"extensions"`
 	} `json:"results"`
+}
+
+type openVSXResponse struct {
+	Version    string `json:"version"`
+	PreRelease bool   `json:"preRelease"`
+}
+
+func isCodiumExecutable(exe string) bool {
+	base := strings.ToLower(filepath.Base(exe))
+	return strings.HasPrefix(base, "codium")
+}
+
+func isMarketplaceVersionPreRelease(props []marketplaceVersionProperty) bool {
+	for _, prop := range props {
+		if prop.Key == "Microsoft.VisualStudio.Code.PreRelease" && strings.EqualFold(strings.TrimSpace(prop.Value), "true") {
+			return true
+		}
+	}
+	return false
 }
 
 func fetchMarketplaceLatestVersion(ctx context.Context, client *http.Client, extID string) (string, error) {
@@ -230,7 +257,8 @@ func fetchMarketplaceLatestVersion(ctx context.Context, client *http.Client, ext
 				},
 			},
 		},
-		Flags: 103,
+		// 0x1 (IncludeVersions) | 0x10 (IncludeVersionProperties)
+		Flags: 17,
 	}
 
 	jsonBytes, err := json.Marshal(query)
@@ -263,12 +291,54 @@ func fetchMarketplaceLatestVersion(ctx context.Context, client *http.Client, ext
 
 	if len(data.Results) > 0 && len(data.Results[0].Extensions) > 0 {
 		ext := data.Results[0].Extensions[0]
+		for _, ver := range ext.Versions {
+			if isMarketplaceVersionPreRelease(ver.Properties) {
+				continue
+			}
+			if trimmed := strings.TrimSpace(ver.Version); trimmed != "" {
+				return trimmed, nil
+			}
+		}
 		if len(ext.Versions) > 0 {
-			return strings.TrimSpace(ext.Versions[0].Version), nil
+			// Only pre-release versions exist; do not trigger a stable install loop.
+			return "", nil
 		}
 	}
 
 	return "", fmt.Errorf("extension not found in marketplace")
+}
+
+func fetchOpenVSXLatestVersion(ctx context.Context, client *http.Client, extID string) (string, error) {
+	publisher, name, ok := strings.Cut(extID, ".")
+	if !ok || publisher == "" || name == "" {
+		return "", fmt.Errorf("invalid extension ID %q", extID)
+	}
+	endpoint := fmt.Sprintf("https://open-vsx.org/api/%s/%s", url.PathEscape(publisher), url.PathEscape(name))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", httputil.DefaultUserAgent)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	var data openVSXResponse
+	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
+		return "", fmt.Errorf("invalid response json: %w", err)
+	}
+	if data.PreRelease {
+		return "", nil
+	}
+	return strings.TrimSpace(data.Version), nil
 }
 
 func (v *VSCodeManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.PackageUpdate, []error, error) {
@@ -308,6 +378,7 @@ func (v *VSCodeManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]
 	if client == nil {
 		client = httputil.NewClient(httputil.WithTimeout(10 * time.Second))
 	}
+	useOpenVSX := isCodiumExecutable(exe)
 
 	var (
 		updates    []pm.PackageUpdate
@@ -324,7 +395,15 @@ func (v *VSCodeManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			latest, err := fetchMarketplaceLatestVersion(ctx, client, pu.Id)
+			var (
+				latest string
+				err    error
+			)
+			if useOpenVSX {
+				latest, err = fetchOpenVSXLatestVersion(ctx, client, pu.Id)
+			} else {
+				latest, err = fetchMarketplaceLatestVersion(ctx, client, pu.Id)
+			}
 			if err != nil {
 				mu.Lock()
 				lookupErrs = append(lookupErrs, fmt.Errorf("%s: %w", pu.Id, err))
