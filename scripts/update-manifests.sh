@@ -14,7 +14,7 @@ Required:
 Optional:
   --tag <tag>           Release git tag (default: v<version>)
   --repo <owner/repo>   GitHub repository slug (default: karan-banwasi/Patchwork)
-  --root <dir>          Repository root containing Formula/, bucket/, winget/ (default: .)
+  --root <dir>          Repository root containing Formula/, bucket/, winget/, flake.nix (default: .)
   -h, --help            Show this help message
 EOF
 }
@@ -142,13 +142,15 @@ SCOOP_FILE="${PREFIX}/bucket/pw.json"
 WINGET_VER_FILE="${PREFIX}/winget/KaranBanwasi.Patchwork.yaml"
 WINGET_LOCALE_FILE="${PREFIX}/winget/KaranBanwasi.Patchwork.locale.en-US.yaml"
 WINGET_INST_FILE="${PREFIX}/winget/KaranBanwasi.Patchwork.installer.yaml"
+FLAKE_FILE="${PREFIX}/flake.nix"
 
 for target in \
   "$FORMULA_FILE" \
   "$SCOOP_FILE" \
   "$WINGET_VER_FILE" \
   "$WINGET_LOCALE_FILE" \
-  "$WINGET_INST_FILE"; do
+  "$WINGET_INST_FILE" \
+  "$FLAKE_FILE"; do
   if [ ! -f "$target" ]; then
     echo "Error: Required manifest file '$target' does not exist." >&2
     exit 1
@@ -376,3 +378,29 @@ tr -d '\r' < "$WINGET_INST_FILE" | awk \
   exit 1
 }
 commit_tmp "$winget_inst_tmp" "$WINGET_INST_FILE"
+
+# 6. Update Nix flake package version (flake.nix)
+flake_tmp="$(make_tmp "$FLAKE_FILE")"
+tr -d '\r' < "$FLAKE_FILE" | awk -v ver="$VERSION" '
+  {
+    if ($0 ~ /packages[[:space:]]*=[[:space:]]*forAllSystems/) {
+      in_packages = 1
+    }
+    if (in_packages && !found_ver && $0 ~ /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*";[[:space:]]*$/) {
+      match($0, /^[[:space:]]*/)
+      print substr($0, 1, RLENGTH) "version = \"" ver "\";"
+      found_ver = 1
+      next
+    }
+    print
+  }
+  END {
+    if (!found_ver) {
+      exit 2
+    }
+  }
+' > "$flake_tmp" || {
+  echo "Error: Failed to update version in '$FLAKE_FILE'." >&2
+  exit 1
+}
+commit_tmp "$flake_tmp" "$FLAKE_FILE"

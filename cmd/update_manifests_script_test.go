@@ -56,7 +56,7 @@ func TestUpdateManifestsScript(t *testing.T) {
 		}
 	})
 
-	t.Run("updates Formula, Scoop bucket, and Winget manifests cleanly", func(t *testing.T) {
+	t.Run("updates Formula, Scoop bucket, Winget manifests, and Nix flake cleanly", func(t *testing.T) {
 		tmpRoot := t.TempDir()
 		relFiles := []string{
 			filepath.Join("Formula", "pw.rb"),
@@ -64,6 +64,7 @@ func TestUpdateManifestsScript(t *testing.T) {
 			filepath.Join("winget", "KaranBanwasi.Patchwork.yaml"),
 			filepath.Join("winget", "KaranBanwasi.Patchwork.installer.yaml"),
 			filepath.Join("winget", "KaranBanwasi.Patchwork.locale.en-US.yaml"),
+			"flake.nix",
 		}
 		for _, rel := range relFiles {
 			src := filepath.Join("..", rel)
@@ -173,6 +174,24 @@ func TestUpdateManifestsScript(t *testing.T) {
 			if !strings.Contains(installerText, want) {
 				t.Fatalf("installer manifest missing %q, got:\n%s", want, installerText)
 			}
+		}
+
+		flakeBytes, err := os.ReadFile(filepath.Join(tmpRoot, "flake.nix"))
+		if err != nil {
+			t.Fatalf("failed to read updated flake.nix: %v", err)
+		}
+		if bytes.HasPrefix(flakeBytes, []byte{0xEF, 0xBB, 0xBF}) {
+			t.Fatalf("flake.nix unexpectedly has a UTF-8 BOM")
+		}
+		if bytes.Contains(flakeBytes, []byte("\r\n")) {
+			t.Fatalf("flake.nix unexpectedly contains CRLF line endings")
+		}
+		flakeText := string(flakeBytes)
+		if !strings.Contains(flakeText, `version = "9.8.7";`) {
+			t.Fatalf("flake.nix missing updated package version = \"9.8.7\";, got:\n%s", flakeText)
+		}
+		if strings.Contains(flakeText, `version = "0.3.2";`) {
+			t.Fatalf("flake.nix still contains stale version = \"0.3.2\";, got:\n%s", flakeText)
 		}
 	})
 }
