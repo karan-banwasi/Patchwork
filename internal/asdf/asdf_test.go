@@ -1,6 +1,7 @@
 package asdf
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -58,11 +59,16 @@ func TestAsdfManager_Upgrade(t *testing.T) {
 
 func TestAsdfManager_Refresh(t *testing.T) {
 	var capturedArgs []string
+	var sawNilStdin bool
+	var outBuf, errBuf bytes.Buffer
 	mgr := NewAsdfManager()
 	mgr.exePath = "asdf"
+	mgr.SetIO(strings.NewReader("ignored"), &outBuf, &errBuf)
 	mgr.runner = &mockRunner{
 		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			capturedArgs = args
+			sawNilStdin = stdin == nil
+			_, _ = stdout.Write([]byte("Updating plugins...\n"))
 			return nil
 		},
 	}
@@ -73,6 +79,22 @@ func TestAsdfManager_Refresh(t *testing.T) {
 	joined := strings.Join(capturedArgs, " ")
 	if !strings.Contains(joined, "plugin update --all") {
 		t.Errorf("expected plugin update --all, got %v", capturedArgs)
+	}
+	if !sawNilStdin {
+		t.Errorf("expected nil stdin on Refresh")
+	}
+	if outBuf.Len() != 0 {
+		t.Errorf("expected Refresh not to write to mgr.stdout, got %q", outBuf.String())
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("plugin update network error"))
+			return errors.New("exit status 1")
+		},
+	}
+	if err := mgr.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "plugin update network error") {
+		t.Errorf("expected Refresh error to include stderr, got: %v", err)
 	}
 }
 

@@ -128,8 +128,15 @@ func (d *DnfManager) Refresh(ctx context.Context) error {
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	runExe, runArgs := pm.WrapSudo(exe, []string{"makecache"})
-	return runner.Run(ctx, runExe, runArgs, d.stdin, d.stdout, d.stderr)
+	runExe, runArgs := pm.WrapSudoNonInteractive(exe, []string{"makecache"})
+	var errBuf bytes.Buffer
+	if err := runner.Run(ctx, runExe, runArgs, nil, io.Discard, &errBuf); err != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 func (d *DnfManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {

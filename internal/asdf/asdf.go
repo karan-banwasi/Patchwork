@@ -119,7 +119,14 @@ func (a *AsdfManager) Refresh(ctx context.Context) error {
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	return runner.Run(ctx, exe, []string{"plugin", "update", "--all"}, a.stdin, a.stdout, a.stderr)
+	var errBuf bytes.Buffer
+	if err := runner.Run(ctx, exe, []string{"plugin", "update", "--all"}, nil, io.Discard, &errBuf); err != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 func (a *AsdfManager) UpgradePackage(ctx context.Context, id string) error {

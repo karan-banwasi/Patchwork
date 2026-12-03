@@ -2,6 +2,8 @@ package psresource
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -45,4 +47,42 @@ func TestPSResourceManager_GetAvailableUpdates_SystemExecution(t *testing.T) {
 	}
 	// If no updates or some updates, shouldn't panic or fail
 	_ = updates
+}
+
+func TestPSResource_UpgradePackage(t *testing.T) {
+	mock := &mockProfileRunner{}
+	mgr := NewPSResourceManager()
+	mgr.runner = mock
+
+	if err := mgr.UpgradePackage(context.Background(), "PSReadLine"); err != nil {
+		t.Fatalf("UpgradePackage failed: %v", err)
+	}
+	if len(mock.ranArgs) != 5 || mock.ranArgs[4] != "PSReadLine" {
+		t.Fatalf("unexpected args: %v", mock.ranArgs)
+	}
+	script := mock.ranArgs[3]
+	if !strings.Contains(script, "$ErrorActionPreference = 'Stop'") || !strings.Contains(script, "-ErrorAction Stop") {
+		t.Errorf("expected UpgradePackage scriptblock to enforce terminating errors, got: %q", script)
+	}
+	if strings.Contains(script, "-TrustRepository") {
+		t.Errorf("did not expect -TrustRepository when TrustRepository=false, got: %q", script)
+	}
+
+	mgr.TrustRepository = true
+	if err := mgr.UpgradePackage(context.Background(), "PSReadLine"); err != nil {
+		t.Fatalf("UpgradePackage with TrustRepository failed: %v", err)
+	}
+	if !strings.Contains(mock.ranArgs[3], "-TrustRepository") || !strings.Contains(mock.ranArgs[3], "-ErrorAction Stop") {
+		t.Errorf("expected -TrustRepository and -ErrorAction Stop in scriptblock, got: %q", mock.ranArgs[3])
+	}
+
+	mgr.TrustRepository = false
+	mgr.runner = &mockProfileRunner{
+		stderr: "Repository 'PSGallery' is untrusted.",
+		err:    errors.New("exit status 1"),
+	}
+	err := mgr.UpgradePackage(context.Background(), "PSReadLine")
+	if err == nil || !strings.Contains(err.Error(), "repository is not trusted") {
+		t.Errorf("expected untrusted repository guidance error, got: %v", err)
+	}
 }

@@ -81,11 +81,38 @@ func TestDnfManager_CleanupAndRefresh(t *testing.T) {
 	}
 
 	commands = nil
+	var mgrOut, mgrErr bytes.Buffer
+	var sawNilStdin bool
+	mgr.SetIO(strings.NewReader("ignored"), &mgrOut, &mgrErr)
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			commands = append(commands, strings.Join(args, " "))
+			sawNilStdin = stdin == nil
+			_, _ = stdout.Write([]byte("Metadata cache created.\n"))
+			return nil
+		},
+	}
 	if err := mgr.Refresh(context.Background()); err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
 	if len(commands) != 1 || !strings.Contains(commands[0], "makecache") {
 		t.Errorf("expected makecache command, got: %v", commands)
+	}
+	if !sawNilStdin {
+		t.Errorf("expected nil stdin on Refresh")
+	}
+	if mgrOut.Len() != 0 {
+		t.Errorf("expected Refresh not to write to mgr.stdout, got %q", mgrOut.String())
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("makecache failed: repo unreachable"))
+			return errors.New("exit status 1")
+		},
+	}
+	if err := mgr.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "makecache failed: repo unreachable") {
+		t.Errorf("expected Refresh error to include stderr, got: %v", err)
 	}
 }
 

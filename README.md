@@ -31,7 +31,7 @@ Patchwork automatically detects which package managers are installed on your sys
 | **PowerShell Modules** | Windows | `psresource` (or `powershell`) | `Get-InstalledPSResource` + `Find-PSResource` | `Update-PSResource -Name <id>` |
 | **APT** | Linux | `apt` (or `apt-get`, `debian`, `ubuntu`) | `apt list --upgradable` | `apt-get install --only-upgrade -y <id...>` |
 | **DNF** | Linux | `dnf` (or `yum`, `fedora`, `rhel`) | `dnf check-update --quiet` | `dnf upgrade -y <id...>` |
-| **Pacman** | Linux | `pacman` (or `arch`) | `checkupdates` / `pacman -Qu` | `pacman -S --noconfirm <id...>` |
+| **Pacman** | Linux | `pacman` (or `arch`) | `checkupdates` / `pacman -Qu` | `pacman -Syu --noconfirm` |
 | **Zypper** | Linux | `zypper` (or `opensuse`, `suse`) | `zypper --terse list-updates` | `zypper --non-interactive update <id...>` |
 | **Flatpak** | Linux | `flatpak` (or `flathub`) | `flatpak remote-ls --updates` | `flatpak update -y <id...>` |
 | **Snap** | Linux | `snap` (or `snapcraft`, `snappy`) | `snap refresh --list` | `snap refresh <id...>` |

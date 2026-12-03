@@ -238,14 +238,14 @@ func (p *PSResourceManager) UpgradePackage(ctx context.Context, id string) error
 	if err := p.ValidateID(id); err != nil {
 		return err
 	}
-	exe, err := pwshPath()
+	exe, err := p.resolveExe()
 	if err != nil {
 		return err
 	}
 
-	scriptBlock := "& { param([string]$n) Update-PSResource -Name $n -Confirm:$false }"
+	scriptBlock := "& { param([string]$n) $ErrorActionPreference = 'Stop'; try { Update-PSResource -Name $n -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	if p.TrustRepository {
-		scriptBlock = "& { param([string]$n) Update-PSResource -Name $n -TrustRepository -Confirm:$false }"
+		scriptBlock = "& { param([string]$n) $ErrorActionPreference = 'Stop'; try { Update-PSResource -Name $n -TrustRepository -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	}
 
 	runner := p.runner

@@ -20,7 +20,6 @@ var (
 	_ pm.Manager        = (*PacmanManager)(nil)
 	_ pm.Locator        = (*PacmanManager)(nil)
 	_ pm.Cleaner        = (*PacmanManager)(nil)
-	_ pm.Refresher      = (*PacmanManager)(nil)
 	_ pm.BulkUpgrader   = (*PacmanManager)(nil)
 	_ pm.IOConfigurable = (*PacmanManager)(nil)
 )
@@ -113,19 +112,6 @@ func pacmanPath() (string, error) {
 	return "", fmt.Errorf("pacman executable not found")
 }
 
-func (p *PacmanManager) Refresh(ctx context.Context) error {
-	exe, err := p.Path()
-	if err != nil {
-		return err
-	}
-	runner := p.runner
-	if runner == nil {
-		runner = pm.ExecRunner{}
-	}
-	runExe, runArgs := pm.WrapSudo(exe, []string{"-Sy"})
-	return runner.Run(ctx, runExe, runArgs, p.stdin, p.stdout, p.stderr)
-}
-
 func (p *PacmanManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := p.Path()
 	if err != nil {
@@ -170,8 +156,10 @@ func (p *PacmanManager) UpgradePackages(ctx context.Context, ids []string) error
 		stderr = io.Discard
 	}
 
-	args := append([]string{"-S", "--noconfirm"}, ids...)
-	runExe, runArgs := pm.WrapSudo(exe, args)
+	// Arch Linux does not support partial upgrades (-Sy followed by -S <pkg>);
+	// always perform a full synchronized system upgrade (-Syu).
+	fmt.Fprintf(stdout, "Note: Arch Linux does not support partial upgrades; running full system upgrade (pacman -Syu) to safely upgrade: %s\n", strings.Join(ids, ", "))
+	runExe, runArgs := pm.WrapSudo(exe, []string{"-Syu", "--noconfirm"})
 	if err := runner.Run(ctx, runExe, runArgs, p.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("pacman upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}

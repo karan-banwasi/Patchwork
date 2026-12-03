@@ -3,6 +3,7 @@ package schedule
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"runtime"
@@ -29,13 +30,6 @@ func sanitizeNotificationText(s string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
-}
-
-// escapePowerShellSingleQuoted escapes a string for safe embedding inside a PowerShell
-// single-quoted literal ('...'), where the only special syntax is a doubled single quote.
-func escapePowerShellSingleQuoted(s string) string {
-	clean := sanitizeNotificationText(s)
-	return strings.ReplaceAll(clean, "'", "''")
 }
 
 // escapeAppleScriptString escapes a string for safe embedding inside an AppleScript
@@ -69,10 +63,11 @@ func SendNotification(ctx context.Context, runner pm.Runner, goos, title, messag
 
 	switch goos {
 	case "windows":
-		psTitle := escapePowerShellSingleQuoted(cleanTitle)
-		psMsg := escapePowerShellSingleQuoted(cleanMsg)
+		b64Title := base64.StdEncoding.EncodeToString([]byte(cleanTitle))
+		b64Msg := base64.StdEncoding.EncodeToString([]byte(cleanMsg))
 		script := fmt.Sprintf(
-			"$t = '%s'; $m = '%s'; "+
+			"$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s')); "+
+				"$m = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s')); "+
 				"try { "+
 				"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; "+
 				"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "+
@@ -92,7 +87,7 @@ func SendNotification(ctx context.Context, runner pm.Runner, goos, title, messag
 				"Start-Sleep -Milliseconds 200; "+
 				"$n.Dispose() "+
 				"}",
-			psTitle, psMsg,
+			b64Title, b64Msg,
 		)
 		var stderr bytes.Buffer
 		args := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script}

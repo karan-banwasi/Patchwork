@@ -128,8 +128,15 @@ func (a *AptManager) Refresh(ctx context.Context) error {
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	runExe, runArgs := pm.WrapSudo(exe, []string{"update"})
-	return runner.Run(ctx, runExe, runArgs, a.stdin, a.stdout, a.stderr)
+	runExe, runArgs := pm.WrapSudoNonInteractive(exe, []string{"update"})
+	var errBuf bytes.Buffer
+	if err := runner.Run(ctx, runExe, runArgs, nil, io.Discard, &errBuf); err != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 func (a *AptManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {

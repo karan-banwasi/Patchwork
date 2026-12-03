@@ -72,6 +72,9 @@ func TestPSResource_InstallPackage(t *testing.T) {
 	if !strings.Contains(joined, "Install-PSResource") || !strings.Contains(joined, "-TrustRepository") {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
 	}
+	if !strings.Contains(joined, "$ErrorActionPreference = 'Stop'") || !strings.Contains(joined, "-ErrorAction Stop") {
+		t.Errorf("expected InstallPackage scriptblock to enforce terminating errors: %v", mock.ranArgs)
+	}
 	if mock.ranArgs[len(mock.ranArgs)-2] != "Pester" || mock.ranArgs[len(mock.ranArgs)-1] != "5.5.0" {
 		t.Errorf("expected trailing parameterized args Pester 5.5.0, got %v", mock.ranArgs)
 	}

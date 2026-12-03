@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
 
 type mockRunner struct {
@@ -39,8 +41,10 @@ func TestPacmanManager_BasicInfo(t *testing.T) {
 
 func TestPacmanManager_Upgrade(t *testing.T) {
 	var capturedArgs []string
+	var out bytes.Buffer
 	mgr := NewPacmanManager()
 	mgr.exePath = "/usr/bin/pacman"
+	mgr.SetIO(nil, &out, nil)
 	mgr.runner = &mockRunner{
 		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			capturedArgs = args
@@ -53,12 +57,18 @@ func TestPacmanManager_Upgrade(t *testing.T) {
 		t.Fatalf("unexpected upgrade error: %v", err)
 	}
 	joined := strings.Join(capturedArgs, " ")
-	if !strings.Contains(joined, "-S --noconfirm curl git") {
-		t.Errorf("expected pacman -S args, got %v", capturedArgs)
+	if !strings.Contains(joined, "-Syu --noconfirm") {
+		t.Errorf("expected full system upgrade -Syu --noconfirm args, got %v", capturedArgs)
+	}
+	if strings.Contains(joined, "-S --noconfirm") {
+		t.Errorf("unexpected partial upgrade -S args, got %v", capturedArgs)
+	}
+	if !strings.Contains(out.String(), "pacman -Syu") {
+		t.Errorf("expected full system upgrade note on stdout, got %q", out.String())
 	}
 }
 
-func TestPacmanManager_CleanupAndRefresh(t *testing.T) {
+func TestPacmanManager_CleanupAndNoRefresh(t *testing.T) {
 	var commands []string
 	mgr := NewPacmanManager()
 	mgr.exePath = "/usr/bin/pacman"
@@ -69,20 +79,16 @@ func TestPacmanManager_CleanupAndRefresh(t *testing.T) {
 		},
 	}
 
+	if _, isRefresher := any(mgr).(pm.Refresher); isRefresher {
+		t.Fatalf("PacmanManager must not implement pm.Refresher (pacman -Sy mutates local DB on check and causes partial upgrades)")
+	}
+
 	var buf bytes.Buffer
 	if err := mgr.Cleanup(context.Background(), &buf, &buf); err != nil {
 		t.Fatalf("cleanup failed: %v", err)
 	}
 	if len(commands) != 1 || !strings.Contains(commands[0], "-Sc --noconfirm") {
 		t.Errorf("expected -Sc --noconfirm, got: %v", commands)
-	}
-
-	commands = nil
-	if err := mgr.Refresh(context.Background()); err != nil {
-		t.Fatalf("refresh failed: %v", err)
-	}
-	if len(commands) != 1 || !strings.Contains(commands[0], "-Sy") {
-		t.Errorf("expected -Sy command, got: %v", commands)
 	}
 }
 

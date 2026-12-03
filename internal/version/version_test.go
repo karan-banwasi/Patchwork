@@ -165,3 +165,25 @@ func TestEvaluateConstraint(t *testing.T) {
 		})
 	}
 }
+
+func TestIsUpgrade_NightlyPrerelease(t *testing.T) {
+	tests := []struct {
+		name      string
+		current   string
+		available string
+		want      bool
+	}{
+		{"nightly date advance", "1.78.0-nightly.20240201", "1.78.0-nightly.20240215", true},
+		{"nightly date same", "1.78.0-nightly.20240215", "1.78.0-nightly.20240215", false},
+		{"nightly date downgrade", "1.78.0-nightly.20240215", "1.78.0-nightly.20240201", false},
+		{"nightly to stable", "1.78.0-nightly", "1.78.0", true},
+		{"stable to nightly is downgrade", "1.78.0", "1.78.0-nightly", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsUpgrade("rustup", tc.current, tc.available); got != tc.want {
+				t.Errorf("IsUpgrade(rustup, %q, %q) = %v, want %v", tc.current, tc.available, got, tc.want)
+			}
+		})
+	}
+}

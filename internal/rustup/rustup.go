@@ -127,9 +127,26 @@ func (r *RustupManager) UpgradePackages(ctx context.Context, ids []string) error
 		stderr = io.Discard
 	}
 
-	args := append([]string{"update"}, ids...)
-	if err := runner.Run(ctx, exe, args, r.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("rustup update failed for %s: %w", strings.Join(ids, ", "), err)
+	var selfUpdate bool
+	var toolchains []string
+	for _, id := range ids {
+		if id == "rustup" {
+			selfUpdate = true
+		} else {
+			toolchains = append(toolchains, id)
+		}
+	}
+
+	if selfUpdate {
+		if err := runner.Run(ctx, exe, []string{"self", "update"}, r.stdin, stdout, stderr); err != nil {
+			return fmt.Errorf("rustup self update failed: %w", err)
+		}
+	}
+	if len(toolchains) > 0 {
+		args := append([]string{"update"}, toolchains...)
+		if err := runner.Run(ctx, exe, args, r.stdin, stdout, stderr); err != nil {
+			return fmt.Errorf("rustup update failed for %s: %w", strings.Join(toolchains, ", "), err)
+		}
 	}
 	return nil
 }
@@ -146,35 +163,60 @@ func (r *RustupManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUp
 
 	var stdout, stderr bytes.Buffer
 	if err := runner.Run(ctx, exe, []string{"check"}, nil, &stdout, &stderr); err != nil {
-		errMsg := strings.TrimSpace(stderr.String())
-		if errMsg != "" {
-			return nil, fmt.Errorf("rustup check failed: %w (%s)", err, errMsg)
+		// rustup 1.29+ exits with status 100 when updates are available.
+		if code, ok := pm.ExtractExitCode(err); !ok || code != 100 {
+			errMsg := strings.TrimSpace(stderr.String())
+			if errMsg != "" {
+				return nil, fmt.Errorf("rustup check failed: %w (%s)", err, errMsg)
+			}
+			return nil, fmt.Errorf("rustup check failed: %w", err)
 		}
-		return nil, fmt.Errorf("rustup check failed: %w", err)
 	}
 
 	return parseRustupCheck(stdout.String())
 }
 
-var rustupLineRegex = regexp.MustCompile(`^([^\s]+)\s+-\s+Update available\s+:\s+([^\s]+)\s+->\s+([^\s]+)`)
+var (
+	rustupLineRegex = regexp.MustCompile(`(?i)^([^\s]+)\s+-\s+Update available\s*:\s*([^\s(]+)(?:\s+\(([^)]+)\))?\s+->\s+([^\s(]+)(?:\s+\(([^)]+)\))?`)
+	rustupDateRegex = regexp.MustCompile(`\b(\d{4})-(\d{2})-(\d{2})\b`)
+)
+
+func extractCompactDate(meta string) (string, bool) {
+	m := rustupDateRegex.FindStringSubmatch(meta)
+	if len(m) != 4 {
+		return "", false
+	}
+	return m[1] + m[2] + m[3], true
+}
 
 func parseRustupCheck(output string) ([]pm.PackageUpdate, error) {
 	var updates []pm.PackageUpdate
 	lines := strings.Split(output, "\n")
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.Contains(line, "Up to date") {
+		if line == "" || strings.Contains(strings.ToLower(line), "up to date") {
 			continue
 		}
 
 		m := rustupLineRegex.FindStringSubmatch(line)
-		if len(m) == 4 {
+		if len(m) == 6 {
 			id := m[1]
 			curVer := m[2]
-			availVer := m[3]
+			curMeta := m[3]
+			availVer := m[4]
+			availMeta := m[5]
 
 			if pm.ValidateRustupID(id) != nil {
 				continue
+			}
+
+			if strings.EqualFold(curVer, availVer) {
+				curDate, okCur := extractCompactDate(curMeta)
+				availDate, okAvail := extractCompactDate(availMeta)
+				if okCur && okAvail && curDate != availDate {
+					curVer = curVer + "." + curDate
+					availVer = availVer + "." + availDate
+				}
 			}
 
 			if version.IsUpgrade("rustup", curVer, availVer) {

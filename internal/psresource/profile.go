@@ -138,10 +138,10 @@ func (p *PSResourceManager) InstallPackage(ctx context.Context, id, version stri
 		trustFlag = " -TrustRepository"
 	}
 	if version != "" {
-		scriptBlock = fmt.Sprintf("& { param([string]$n, [string]$v) Install-PSResource -Name $n -Version $v -Scope CurrentUser%s -Confirm:$false }", trustFlag)
+		scriptBlock = fmt.Sprintf("& { param([string]$n, [string]$v) $ErrorActionPreference = 'Stop'; try { Install-PSResource -Name $n -Version $v -Scope CurrentUser%s -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }", trustFlag)
 		args = []string{"-NoProfile", "-NonInteractive", "-Command", scriptBlock, id, version}
 	} else {
-		scriptBlock = fmt.Sprintf("& { param([string]$n) Install-PSResource -Name $n -Scope CurrentUser%s -Confirm:$false }", trustFlag)
+		scriptBlock = fmt.Sprintf("& { param([string]$n) $ErrorActionPreference = 'Stop'; try { Install-PSResource -Name $n -Scope CurrentUser%s -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }", trustFlag)
 		args = []string{"-NoProfile", "-NonInteractive", "-Command", scriptBlock, id}
 	}
 

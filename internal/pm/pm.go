@@ -195,6 +195,20 @@ func WrapSudo(cmd string, args []string) (string, []string) {
 	return cmd, args
 }
 
+// WrapSudoNonInteractive prepends `sudo -n` when executing non-interactive privileged Linux
+// commands (such as background or concurrent refreshes) so sudo never prompts on stdin.
+func WrapSudoNonInteractive(cmd string, args []string) (string, []string) {
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		if sudoPath, err := exec.LookPath("sudo"); err == nil {
+			wrapped := make([]string, 0, len(args)+2)
+			wrapped = append(wrapped, "-n", cmd)
+			wrapped = append(wrapped, args...)
+			return sudoPath, wrapped
+		}
+	}
+	return cmd, args
+}
+
 // ExtractExitCode retrieves the process exit code from an error (supporting *exec.ExitError and mocked "exit status N" errors).
 func ExtractExitCode(err error) (int, bool) {
 	if err == nil {

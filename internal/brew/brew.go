@@ -105,7 +105,14 @@ func (b *BrewManager) Refresh(ctx context.Context) error {
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	return runner.Run(ctx, exe, []string{"update"}, nil, b.stdout, b.stderr)
+	var errBuf bytes.Buffer
+	if err := runner.Run(ctx, exe, []string{"update"}, nil, io.Discard, &errBuf); err != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 func (b *BrewManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {

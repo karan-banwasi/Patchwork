@@ -81,11 +81,38 @@ func TestAptManager_CleanupAndRefresh(t *testing.T) {
 	}
 
 	commands = nil
+	var mgrOut, mgrErr bytes.Buffer
+	var sawNilStdin bool
+	mgr.SetIO(strings.NewReader("ignored"), &mgrOut, &mgrErr)
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			commands = append(commands, strings.Join(args, " "))
+			sawNilStdin = stdin == nil
+			_, _ = stdout.Write([]byte("Hit:1 http://deb.debian.org\n"))
+			return nil
+		},
+	}
 	if err := mgr.Refresh(context.Background()); err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
 	if len(commands) != 1 || !strings.Contains(commands[0], "update") {
 		t.Errorf("expected update command, got: %v", commands)
+	}
+	if !sawNilStdin {
+		t.Errorf("expected nil stdin on Refresh")
+	}
+	if mgrOut.Len() != 0 {
+		t.Errorf("expected Refresh not to write to mgr.stdout, got %q", mgrOut.String())
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("sudo: a password is required"))
+			return errors.New("exit status 1")
+		},
+	}
+	if err := mgr.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "sudo: a password is required") {
+		t.Errorf("expected Refresh error to include stderr, got: %v", err)
 	}
 }
 

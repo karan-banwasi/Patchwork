@@ -29,7 +29,7 @@ var (
 	// SemVer build metadata: e.g. "+build.123"
 	buildMetadataRegex = regexp.MustCompile(`\+[0-9A-Za-z.\-_]+`)
 	// Pre-release tag regex: matches optional separator followed by tag and optional integer
-	phaseTagRegex = regexp.MustCompile(`(?i)([._-]?(?:dev|alpha|preview|beta|candidate|post|rev)|(?:[._-]|\d)(?:rc|[abcr]))([0-9]*)`)
+	phaseTagRegex = regexp.MustCompile(`(?i)([._-]?(?:dev|nightly|alpha|preview|beta|candidate|post|rev)|(?:[._-]|\d)(?:rc|[abcr]))([0-9]*)`)
 )
 
 // Compare returns -1 if v1 < v2 (v2 is newer), 0 if v1 == v2, and 1 if v1 > v2 (v1 is newer).
@@ -207,7 +207,7 @@ func parseVersion(v string) parsedVersion {
 			switch tag {
 			case "post", "rev", "r":
 				pv.phase = phasePost
-			case "dev":
+			case "dev", "nightly":
 				pv.phase = phaseDev
 			case "rc", "c", "candidate":
 				pv.phase = phaseRC

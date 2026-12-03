@@ -94,8 +94,9 @@ type sigstoreBundle struct {
 }
 
 type bundleVerificationMat struct {
-	Certificate          *bundleCert      `json:"certificate"`
-	X509CertificateChain *bundleCertChain `json:"x509CertificateChain"`
+	Certificate          *bundleCert       `json:"certificate"`
+	X509CertificateChain *bundleCertChain  `json:"x509CertificateChain"`
+	TlogEntries          []bundleTlogEntry `json:"tlogEntries"`
 }
 
 type bundleCert struct {
@@ -249,13 +250,18 @@ func downloadAssetBytes(ctx context.Context, client *http.Client, asset *ghAsset
 	manCtx, manCancel := context.WithTimeout(ctx, metadataTimeout)
 	defer manCancel()
 
-	req, err := http.NewRequestWithContext(manCtx, http.MethodGet, asset.BrowserDownloadURL, nil)
+	targetURL := asset.BrowserDownloadURL
+	useAPI := token != "" && asset.URL != ""
+	if useAPI {
+		targetURL = asset.URL
+	}
+
+	req, err := http.NewRequestWithContext(manCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build asset request: %w", err)
 	}
 	req.Header.Set("User-Agent", "Patchwork-CLI")
-	if token != "" && asset.URL != "" {
-		req.URL, _ = req.URL.Parse(asset.URL)
+	if useAPI {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/octet-stream")
 	}
@@ -296,6 +302,7 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 	}
 
 	var certBytes []byte
+	var extraCerts []*x509.Certificate
 	if bundle.VerificationMaterial != nil {
 		if bundle.VerificationMaterial.Certificate != nil && bundle.VerificationMaterial.Certificate.RawBytes != "" {
 			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.Certificate.RawBytes)
@@ -306,6 +313,13 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.X509CertificateChain.Certificates[0].RawBytes)
 			if err == nil {
 				certBytes = b
+			}
+			for _, extra := range bundle.VerificationMaterial.X509CertificateChain.Certificates[1:] {
+				if eb, err := base64.StdEncoding.DecodeString(extra.RawBytes); err == nil {
+					if ec, err := x509.ParseCertificate(eb); err == nil {
+						extraCerts = append(extraCerts, ec)
+					}
+				}
 			}
 		}
 	}
@@ -368,6 +382,9 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 	if bundle.DSSEEnvelope == nil || len(bundle.DSSEEnvelope.Signatures) == 0 {
 		return errors.New("missing DSSE envelope or signatures in bundle")
 	}
+	if bundle.DSSEEnvelope.PayloadType != "application/vnd.in-toto+json" {
+		return fmt.Errorf("unexpected DSSE payloadType %q", bundle.DSSEEnvelope.PayloadType)
+	}
 
 	payloadBytes, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Payload)
 	if err != nil {
@@ -392,9 +409,39 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 		return errors.New("cryptographic signature verification failed")
 	}
 
+	trust, err := activeAttestationTrustRoot()
+	if err != nil {
+		return fmt.Errorf("failed to load attestation trust root: %w", err)
+	}
+
+	integratedAt, err := verifyTlogEntries(bundle.VerificationMaterial.TlogEntries, trust, certBytes, payloadBytes, sigBytes)
+	if err != nil {
+		return err
+	}
+
+	intermediates := trust.buildIntermediatesPool(extraCerts)
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots:         trust.fulcioRoots,
+		Intermediates: intermediates,
+		CurrentTime:   integratedAt,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}); err != nil {
+		return fmt.Errorf("signing certificate chain verification failed: %w", err)
+	}
+
+	if err := verifyFulcioExtensions(cert, repo); err != nil {
+		return err
+	}
+
 	var stmt inTotoStatement
 	if err := json.Unmarshal(payloadBytes, &stmt); err != nil {
 		return fmt.Errorf("failed to parse in-toto statement: %w", err)
+	}
+	if stmt.Type != "https://in-toto.io/Statement/v1" && stmt.Type != "https://in-toto.io/Statement/v0.1" {
+		return fmt.Errorf("unexpected in-toto statement type %q", stmt.Type)
+	}
+	if stmt.PredicateType != "https://slsa.dev/provenance/v1" && stmt.PredicateType != "https://slsa.dev/provenance/v0.2" {
+		return fmt.Errorf("unexpected attestation predicateType %q", stmt.PredicateType)
 	}
 
 	digestMatched := false
@@ -754,13 +801,16 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 	defer dlCancel()
 
 	dlURL := targetAsset.BrowserDownloadURL
+	useAPI := token != "" && targetAsset.URL != ""
+	if useAPI {
+		dlURL = targetAsset.URL
+	}
 	reqDL, err := http.NewRequestWithContext(dlCtx, http.MethodGet, dlURL, nil)
 	if err != nil {
 		return err
 	}
 	reqDL.Header.Set("User-Agent", "Patchwork-CLI")
-	if token != "" && targetAsset.URL != "" {
-		reqDL.URL, _ = reqDL.URL.Parse(targetAsset.URL)
+	if useAPI {
 		reqDL.Header.Set("Authorization", "Bearer "+token)
 		reqDL.Header.Set("Accept", "application/octet-stream")
 	}
