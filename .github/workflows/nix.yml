@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - 'feature/**'
     paths:
       - 'flake.nix'
       - 'flake.lock'
@@ -36,12 +35,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Nix File Changes
+    runs-on: ubuntu-latest
+    outputs:
+      matrix_os: ${{ steps.filter.outputs.matrix_os }}
+    steps:
+      - name: Checkout Code
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select CI Runner Matrix
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo 'matrix_os=["ubuntu-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- flake.nix flake.lock .github/workflows/nix.yml)
+          if [ -n "$CHANGED" ]; then
+            echo 'matrix_os=["ubuntu-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix_os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          fi
+
   nix-ci:
     name: Determinate Nix CI (${{ matrix.os }})
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(needs.changes.outputs.matrix_os) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout Code
@@ -67,7 +98,9 @@ jobs:
         run: nix flake metadata
 
       - name: Check Flake
-        run: nix flake check
+        run: |
+          nix flake check
+          nix flake check --all-systems --no-build
 
       - name: Build Hermetic Package
         run: |
