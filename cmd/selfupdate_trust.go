@@ -398,17 +398,21 @@ func verifyRekorSET(pub any, bodyB64 string, integratedTime int64, logIDHex stri
 		return errors.New("invalid base64 in signedEntryTimestamp")
 	}
 
-	bodyJSON, err := json.Marshal(bodyB64)
+	canonical, err := json.Marshal(struct {
+		Body           string `json:"body"`
+		IntegratedTime int64  `json:"integratedTime"`
+		LogID          string `json:"logID"`
+		LogIndex       int64  `json:"logIndex"`
+	}{
+		Body:           bodyB64,
+		IntegratedTime: integratedTime,
+		LogID:          logIDHex,
+		LogIndex:       logIndex,
+	})
 	if err != nil {
 		return err
 	}
-	idJSON, err := json.Marshal(logIDHex)
-	if err != nil {
-		return err
-	}
-
-	canonical := fmt.Sprintf(`{"body":%s,"integratedTime":%d,"logID":%s,"logIndex":%d}`, string(bodyJSON), integratedTime, string(idJSON), logIndex)
-	if !verifyRekorSignature(pub, []byte(canonical), setSig) {
+	if !verifyRekorSignature(pub, canonical, setSig) {
 		return errors.New("rekor SET signature verification failed")
 	}
 	return nil

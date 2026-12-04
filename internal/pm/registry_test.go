@@ -683,7 +683,6 @@ func TestRegistry_OfflineMode(t *testing.T) {
 type mockRefreshAndFetchManager struct {
 	mockManager
 	refreshDelay time.Duration
-	fetchErr     error
 }
 
 func (m *mockRefreshAndFetchManager) Refresh(ctx context.Context) error {
