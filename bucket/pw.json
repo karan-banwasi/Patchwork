@@ -1,17 +1,17 @@
 {
-    "version": "0.3.3",
+    "version": "0.3.4",
     "description": "Cross-platform CLI tool to check and manage package updates across multiple package managers",
     "homepage": "https://github.com/karan-banwasi/Patchwork",
     "license": "MIT",
     "architecture": {
         "64bit": {
-            "url": "https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.3/pw.exe",
-            "hash": "a54fa49697987508be30aab05e6f8814155afff29aae0e0b1d093508b59f38a6",
+            "url": "https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.4/pw.exe",
+            "hash": "9006b3b576be71ec5f4e283e5a943941c42cd7668d459ac66ad5da28eedf0dbc",
             "bin": "pw.exe"
         },
         "arm64": {
-            "url": "https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.3/pw-arm64.exe",
-            "hash": "04b91a233c2393163cd2082008e37bd374935ccfe605ac9d52c442ad9cf51072",
+            "url": "https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.4/pw-arm64.exe",
+            "hash": "c4bee5c20685a4ed874620e23975ec01a214253f6067a66ddae2aee9a5361f6a",
             "bin": [
                 [
                     "pw-arm64.exe",
