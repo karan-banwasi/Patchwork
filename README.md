@@ -28,7 +28,7 @@ Patchwork automatically detects which package managers are installed on your sys
 | **Winget** | Windows | `winget` | `winget upgrade` | `winget upgrade --id <id> --exact` |
 | **Scoop** | Windows | `scoop` | `scoop update` + `scoop status` | `scoop update <id>` |
 | **Chocolatey** | Windows | `choco` (or `chocolatey`) | `choco outdated --limit-output` | `choco upgrade <id> -y --no-progress` |
-| **PowerShell Modules** | Windows | `psresource` (or `powershell`) | `Get-InstalledPSResource` + `Find-PSResource` | `Update-PSResource -Name <id>` |
+| **PowerShell Modules** | Windows | `psresource` (or `psresourceget`, `powershell`) | `Get-InstalledPSResource` + `Find-PSResource` | `Update-PSResource -Name <id>` |
 | **APT** | Linux | `apt` (or `apt-get`, `debian`, `ubuntu`) | `apt list --upgradable` | `apt-get install --only-upgrade -y <id...>` |
 | **DNF** | Linux | `dnf` (or `yum`, `fedora`, `rhel`) | `dnf check-update --quiet` | `dnf upgrade -y <id...>` |
 | **Pacman** | Linux | `pacman` (or `arch`) | `checkupdates` / `pacman -Qu` | `pacman -Syu --noconfirm` |
@@ -36,7 +36,7 @@ Patchwork automatically detects which package managers are installed on your sys
 | **Flatpak** | Linux | `flatpak` (or `flathub`) | `flatpak remote-ls --updates` | `flatpak update -y <id...>` |
 | **Snap** | Linux | `snap` (or `snapcraft`, `snappy`) | `snap refresh --list` | `snap refresh <id...>` |
 | **npm (Global)** | Cross-Platform | `npm` | `npm outdated -g --json` | `npm install -g <id>@latest` |
-| **pnpm (Global)** | Cross-Platform | `pnpm` (or `pnpm-global`) | `pnpm outdated -g --format json` | `pnpm update -g <id...>` |
+| **pnpm (Global)** | Cross-Platform | `pnpm` (or `pnpm-global`) | `pnpm outdated -g --format json` | `pnpm update -g --latest <id...>` |
 | **Bun (Global)** | Cross-Platform | `bun` (or `bun-global`) | `bun pm ls -g` + concurrent npm check | `bun add -g <id...@latest>` |
 | **.NET Tools (Global)** | Cross-Platform | `dotnet` (or `dotnet-tool`) | `dotnet tool list -g` + concurrent NuGet search | `dotnet tool update -g <id>` |
 | **uv Python Tools** | Cross-Platform | `uv` (or `uv-tool`) | `uv tool list` + concurrent PyPI check | `uv tool upgrade <id>` |
@@ -123,8 +123,8 @@ Standalone binaries for all supported platforms and architectures are available 
 
 | OS | Architecture | Binary Asset Name |
 | :--- | :--- | :--- |
-| **Windows** | x86_64 / AMD64 | `pw.exe` (or `pw-windows-amd64.exe`) |
-| **Windows** | ARM64 | `pw-arm64.exe` (or `pw-windows-arm64.exe`) |
+| **Windows** | x86_64 / AMD64 | `pw.exe` |
+| **Windows** | ARM64 | `pw-arm64.exe` |
 | **macOS** | Apple Silicon (ARM64) | `pw-darwin-arm64` |
 | **macOS** | Intel (AMD64) | `pw-darwin-amd64` |
 | **Linux** | x86_64 / AMD64 | `pw-linux-amd64` |
@@ -135,7 +135,7 @@ All release assets are accompanied by universal `SHA256SUMS` manifests and signe
 ---
 
 ### Building from Source (Go Developers)
-If you have Go installed (1.22+), you can install the `pw` CLI binary directly via `go install`:
+If you have Go installed (1.27.4+), you can install the `pw` CLI binary directly via `go install`:
 
 ```bash
 go install github.com/karan-banwasi/patchwork/cmd/pw@latest
@@ -222,7 +222,7 @@ pw check --timeout 1m
 
 **Machine-readable output (for status bars, prompts, and scripts):**
 ```bash
-# Structured JSON array of pending updates
+# Structured JSON object of pending updates
 pw check --json
 
 # Tab-separated output: <Id>\t<Version>\t<AvailableVersion>\t<Manager>
@@ -290,7 +290,7 @@ pw upgrade --all --exclude "python*,*dev*" --level minor
 # Show release/package changelog URLs and confirm non-interactively
 pw upgrade --all --changelog --yes
 
-# Upgrade across package managers concurrently (default sequential = 1; 0 = all managers)
+# Upgrade across package managers concurrently (default 0 = all managers concurrently; 1 = sequential)
 pw upgrade --all -j 4
 ```
 
@@ -540,4 +540,4 @@ This repository includes a validated Winget v1.12.0 portable package manifest (`
    ```
    *(Uses a fast sparse git checkout + `gh pr create` to avoid GitHub's `429 gitmon` directory listing rate-limit in `wingetcreate`.)*
 3. **Automated Updates on Release**:
-   Add a classic GitHub Personal Access Token (with `public_repo` scope) as a repository secret named `WINGET_TOKEN` in your GitHub repository settings. Every new release will automatically open a pull request to `microsoft/winget-pkgs`.
+   Add a classic GitHub Personal Access Token (with `public_repo` scope) as a repository secret named `WINGET_TOKEN` and set the repository variable `WINGET_PUBLISH=true` in your GitHub repository settings. Every new non-prerelease release will automatically open a pull request to `microsoft/winget-pkgs`.

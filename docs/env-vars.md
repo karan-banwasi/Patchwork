@@ -22,8 +22,8 @@ This document lists all environment variables recognized, inspected, or honored 
 
 | Variable | Type | Default Value | Description |
 | :--- | :--- | :--- | :--- |
-| `GITHUB_TOKEN` | Secret String | Unset | Classic or fine-grained GitHub Personal Access Token. Used by `pw self-update` to query releases against `api.github.com`. Increases API rate limit from 60 requests/hr (unauthenticated) to 5,000 requests/hr. |
-| `GH_TOKEN` | Secret String | Unset | Alternative fallback for `GITHUB_TOKEN` (standard GitHub CLI environment variable). |
+| `GH_TOKEN` | Secret String | Unset | GitHub CLI token environment variable checked first by `pw self-update` to query releases against `api.github.com`. Increases API rate limit from 60 requests/hr (unauthenticated) to 5,000 requests/hr. |
+| `GITHUB_TOKEN` | Secret String | Unset | Fallback GitHub Personal Access Token checked by `pw self-update` when `GH_TOKEN` is unset. |
 
 ---
 
@@ -52,6 +52,8 @@ Patchwork and its underlying package manager drivers inspect standard operating 
 | `USERPROFILE` | Windows | User home directory used to resolve Scoop fallback paths and user go bin directory. |
 | `ProgramData` | Windows | System program data directory used to locate Chocolatey executable fallback (`C:\ProgramData\chocolatey\bin\choco.exe`). |
 | `HOME` | macOS & Linux | User home directory used to locate Homebrew / Linuxbrew user installations (`~/.linuxbrew`, `~/homebrew`). |
+| `XDG_CONFIG_HOME` | Linux | Base directory relative to which configuration, history, and schedule state files are stored (via `os.UserConfigDir()`) when `PATCHWORK_CONFIG`, `PATCHWORK_HISTORY`, or `PATCHWORK_SCHEDULE_STATE` are unset. |
+| `XDG_CACHE_HOME` | Linux | Base directory relative to which cache files are stored (via `os.UserCacheDir()`) when `PATCHWORK_CACHE` or `PATCHWORK_SELFUPDATE_CACHE` are unset. |
 | `LOCALAPPDATA` | Windows | Local application data directory used for default cache location and winget isolation. |
 | `APPDATA` | Windows | Roaming application data directory used for default configuration storage (`%APPDATA%\Patchwork\config.json`). |
 | `SystemRoot` | Windows | Windows system root (typically `C:\Windows`) preserved when executing elevated or isolated subprocesses. |

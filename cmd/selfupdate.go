@@ -1002,9 +1002,9 @@ func newSelfUpdateCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "Force self-update even if installed via Winget or Scoop")
+	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "Force self-update even if installed via a package manager (Winget, Scoop, Chocolatey, Homebrew, Snap, or Nix)")
 	cmd.Flags().BoolVar(&opts.skipAttestation, "skip-attestation", false, "Skip build provenance attestation verification")
-	cmd.Flags().BoolVar(&opts.requireAttestation, "require-attestation", false, "Require build provenance attestation even in offline/custom environments")
+	cmd.Flags().BoolVar(&opts.requireAttestation, "require-attestation", false, "Require build provenance attestation (fails if attestation is missing or unverifiable)")
 	cmd.Flags().BoolVar(&opts.offline, "offline", false, "Disable network access")
 	cmd.Flags().BoolVar(&opts.check, "check", false, "Check for a newer version without downloading or replacing the binary")
 	cmd.Flags().BoolVar(&opts.prerelease, "prerelease", false, "Include prerelease versions (shorthand for --channel prerelease)")

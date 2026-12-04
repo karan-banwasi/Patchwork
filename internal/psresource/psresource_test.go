@@ -3,6 +3,7 @@ package psresource
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,9 @@ func TestParsePSResourceJSON_ArrayAndSingle(t *testing.T) {
 }
 
 func TestPSResourceManager_GetAvailableUpdates_SystemExecution(t *testing.T) {
+	if os.Getenv("PATCHWORK_INTEGRATION") == "" {
+		t.Skip("skipping live PowerShell execution in unit tests (set PATCHWORK_INTEGRATION=1 to run)")
+	}
 	mgr := NewPSResourceManager()
 	ctx := context.Background()
 	if !mgr.IsAvailable(ctx) {
@@ -47,6 +51,48 @@ func TestPSResourceManager_GetAvailableUpdates_SystemExecution(t *testing.T) {
 	}
 	// If no updates or some updates, shouldn't panic or fail
 	_ = updates
+}
+
+func TestPSResourceManager_GetAvailableUpdates_Mocked(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("empty stdout returns empty slice", func(t *testing.T) {
+		mgr := NewPSResourceManager()
+		mgr.runner = &mockProfileRunner{stdout: "   \n"}
+		updates, err := mgr.GetAvailableUpdates(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(updates) != 0 {
+			t.Fatalf("expected 0 updates, got %d: %+v", len(updates), updates)
+		}
+	})
+
+	t.Run("valid JSON array parses updates", func(t *testing.T) {
+		mgr := NewPSResourceManager()
+		mgr.runner = &mockProfileRunner{
+			stdout: `[{"Name":"PSReadLine","Id":"PSReadLine","Version":"2.3.4","Available":"2.3.5","Source":"PSGallery"}]`,
+		}
+		updates, err := mgr.GetAvailableUpdates(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(updates) != 1 || updates[0].Id != "PSReadLine" || updates[0].AvailableVersion != "2.3.5" {
+			t.Fatalf("unexpected updates: %+v", updates)
+		}
+	})
+
+	t.Run("runner error with stderr returns wrapped error", func(t *testing.T) {
+		mgr := NewPSResourceManager()
+		mgr.runner = &mockProfileRunner{
+			stderr: "PSGallery unavailable",
+			err:    errors.New("exit status 1"),
+		}
+		_, err := mgr.GetAvailableUpdates(ctx)
+		if err == nil || !strings.Contains(err.Error(), "PSGallery unavailable") {
+			t.Fatalf("expected error containing stderr message, got: %v", err)
+		}
+	})
 }
 
 func TestPSResource_UpgradePackage(t *testing.T) {

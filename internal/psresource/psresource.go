@@ -177,7 +177,7 @@ func (p *PSResourceManager) GetAvailableUpdates(ctx context.Context) ([]pm.Packa
 		return []pm.PackageUpdate{}, nil
 	}
 
-	exe, err := pwshPath()
+	exe, err := p.resolveExe()
 	if err != nil {
 		return nil, err
 	}
