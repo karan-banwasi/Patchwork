@@ -139,6 +139,11 @@ func TestParsePatchfile_Errors(t *testing.T) {
 		{"bad json", "{not json"},
 		{"wrong schema version", `{"schema_version":"9.9.9","packages":[]}`},
 		{"missing pkg manager in json", `{"schema_version":"1.0.0","packages":[{"id":"git"}]}`},
+		{"leading dash id in dsl", "npm \"--evil\"\n"},
+		{"traversal id in dsl", "npm \"../evil\"\n"},
+		{"invalid version in dsl", "npm \"typescript\" version=\";rm -rf\"\n"},
+		{"leading dash id in json", `{"schema_version":"1.0.0","packages":[{"manager":"npm","id":"-bad"}]}`},
+		{"invalid version in json", `{"schema_version":"1.0.0","packages":[{"manager":"npm","id":"typescript","version":"1.0;rm"}]}`},
 	}
 
 	for _, tc := range cases {
@@ -147,6 +152,47 @@ func TestParsePatchfile_Errors(t *testing.T) {
 				t.Errorf("expected error for %s, got nil", tc.name)
 			}
 		})
+	}
+}
+
+func TestParsePatchfile_UTF8BOMAndSanitization(t *testing.T) {
+	bom := []byte{0xEF, 0xBB, 0xBF}
+
+	// JSON with BOM
+	jsonWithBOM := append(append([]byte(nil), bom...), []byte(`{"schema_version":"1.0.0","packages":[{"manager":"npm","id":"typescript","version":"5.4.5"}]}`)...)
+	pJSON, err := ParsePatchfile(jsonWithBOM)
+	if err != nil {
+		t.Fatalf("ParsePatchfile JSON with BOM failed: %v", err)
+	}
+	if len(pJSON.Packages) != 1 || pJSON.Packages[0].ID != "typescript" {
+		t.Fatalf("unexpected packages from BOM JSON: %+v", pJSON.Packages)
+	}
+
+	// DSL with BOM and colon-containing Debian package ID pin
+	dslWithBOM := append(append([]byte(nil), bom...), []byte("apt \"libssl3:amd64\"\npin \"libssl3:amd64\" reason=\"abi\"\n")...)
+	pDSL, err := ParsePatchfile(dslWithBOM)
+	if err != nil {
+		t.Fatalf("ParsePatchfile DSL with BOM failed: %v", err)
+	}
+	if len(pDSL.Packages) != 1 || pDSL.Packages[0].Manager != "apt" || pDSL.Packages[0].ID != "libssl3:amd64" {
+		t.Fatalf("unexpected packages from BOM DSL: %+v", pDSL.Packages)
+	}
+	if len(pDSL.Pins) != 1 || pDSL.Pins[0].Manager != "" || pDSL.Pins[0].ID != "libssl3:amd64" {
+		t.Fatalf("expected unknown prefix pin libssl3:amd64 to keep empty Manager, got %+v", pDSL.Pins)
+	}
+
+	// FormatPatchfile skips invalid managers that could inject DSL lines
+	formatted := FormatPatchfile(Profile{
+		Packages: []ProfilePackage{
+			{Manager: "npm\npin \"evil\"", ID: "foo"},
+			{Manager: "npm", ID: "typescript"},
+		},
+	})
+	if strings.Contains(formatted, "evil") {
+		t.Errorf("FormatPatchfile leaked injected manager into DSL:\n%s", formatted)
+	}
+	if !strings.Contains(formatted, `npm "typescript"`) {
+		t.Errorf("FormatPatchfile missing valid package:\n%s", formatted)
 	}
 }
 

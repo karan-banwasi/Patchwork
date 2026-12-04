@@ -100,7 +100,7 @@ func newCheckCmd() *cobra.Command {
 				var err error
 				updates, pinnedCount, err = filterOutPinned(updates)
 				if err != nil {
-					return fmt.Errorf("cannot verify pinned packages: %w (use --include-pinned to bypass)", err)
+					return err
 				}
 			}
 

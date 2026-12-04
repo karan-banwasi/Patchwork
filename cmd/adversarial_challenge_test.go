@@ -609,7 +609,7 @@ func TestAdversarial_CryptographicBundleAttacks(t *testing.T) {
 			tamperSET: true,
 		})
 		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
-		if err == nil || !strings.Contains(err.Error(), "Rekor SET signature verification failed") {
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "rekor set signature verification failed") {
 			t.Fatalf("expected Rekor SET verification failure, got: %v", err)
 		}
 	})

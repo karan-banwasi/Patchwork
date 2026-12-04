@@ -156,17 +156,22 @@ func extractExpectedSHA256(installerYAML, arch string) string {
 	return ""
 }
 
-// detectManagedInstall checks whether the executable path belongs to a package manager (Winget or Scoop).
+// detectManagedInstall checks whether the executable path belongs to a package manager.
 func detectManagedInstall(exePath string) error {
 	normalized := strings.ReplaceAll(strings.ToLower(exePath), "/", `\`)
+	slashLower := strings.ReplaceAll(strings.ToLower(exePath), `\`, "/")
 	switch {
 	case strings.Contains(normalized, `\microsoft\winget\packages\`) || strings.Contains(normalized, `\microsoft\winget\links\`):
 		return fmt.Errorf("patchwork was installed with winget; run: winget upgrade KaranBanwasi.Patchwork (or pass --force to override)")
 	case strings.Contains(normalized, `\scoop\apps\`) || strings.Contains(normalized, `\scoop\shims\`):
 		return fmt.Errorf("patchwork was installed with Scoop; run: scoop update pw (or pass --force to override)")
-	case strings.Contains(strings.ToLower(exePath), "/cellar/patchwork/") || strings.Contains(strings.ToLower(exePath), "/cellar/pw/") || strings.Contains(strings.ToLower(exePath), "/opt/homebrew/") || strings.Contains(strings.ToLower(exePath), "/home/linuxbrew/") || strings.Contains(strings.ToLower(exePath), "/.linuxbrew/"):
+	case strings.Contains(normalized, `\chocolatey\bin\`) || strings.Contains(normalized, `\chocolatey\lib\`):
+		return fmt.Errorf("patchwork was installed with Chocolatey; run: choco upgrade patchwork (or pass --force to override)")
+	case strings.Contains(slashLower, "/cellar/patchwork/") || strings.Contains(slashLower, "/cellar/pw/") || strings.Contains(slashLower, "/opt/homebrew/") || strings.Contains(slashLower, "/home/linuxbrew/") || strings.Contains(slashLower, "/.linuxbrew/"):
 		return fmt.Errorf("patchwork was installed with Homebrew; run: brew upgrade pw (or pass --force to override)")
-	case strings.Contains(strings.ToLower(exePath), "/nix/store/"):
+	case strings.HasPrefix(slashLower, "/snap/") || strings.Contains(slashLower, "/snap/bin/"):
+		return fmt.Errorf("patchwork was installed with Snap; run: snap refresh pw (or pass --force to override)")
+	case strings.Contains(slashLower, "/nix/store/"):
 		return fmt.Errorf("patchwork is running from the read-only Nix store (%s); update via your Nix flake or profile (or pass --force to override)", exePath)
 	}
 	return nil
@@ -475,12 +480,21 @@ func verifyAttestationGate(ctx context.Context, client *http.Client, apiBaseURL,
 			attCmd.Stderr = &outBuf
 			if err := attCmd.Run(); err != nil {
 				errOutput := strings.TrimSpace(outBuf.String())
-				if errOutput != "" {
-					return fmt.Errorf("GitHub artifact attestation verification failed: %w (%s)", err, errOutput)
+				lowerOut := strings.ToLower(errOutput)
+				isGhEnvFallback := strings.Contains(lowerOut, "not logged") ||
+					strings.Contains(lowerOut, "authentication") ||
+					strings.Contains(lowerOut, "unknown command") ||
+					strings.Contains(lowerOut, "gh auth login") ||
+					strings.Contains(lowerOut, "no github token")
+				if !isGhEnvFallback {
+					if errOutput != "" {
+						return fmt.Errorf("GitHub artifact attestation verification failed: %w (%s)", err, errOutput)
+					}
+					return fmt.Errorf("GitHub artifact attestation verification failed: %w", err)
 				}
-				return fmt.Errorf("GitHub artifact attestation verification failed: %w", err)
+			} else {
+				return nil
 			}
-			return nil
 		}
 	}
 
@@ -649,7 +663,11 @@ func fetchTargetRelease(ctx context.Context, client *http.Client, apiBaseURL, ch
 	return &rel, nil
 }
 
-func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, currentVersion, goos, goarch, exePath string, opts selfUpdateOptions, out io.Writer) error {
+func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, currentVersion, goos, goarch, exePath string, opts selfUpdateOptions, out io.Writer, errOut ...io.Writer) error {
+	warnOut := out
+	if len(errOut) > 0 && errOut[0] != nil {
+		warnOut = errOut[0]
+	}
 	if opts.skipAttestation && opts.requireAttestation {
 		return fmt.Errorf("cannot specify both --skip-attestation and --require-attestation")
 	}
@@ -870,31 +888,41 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 			fmt.Fprintln(out, "Verified GitHub build provenance attestation.")
 		}
 	} else if !opts.json {
-		fmt.Fprintln(out, "Warning: Skipping build provenance attestation verification (--skip-attestation).")
+		fmt.Fprintln(warnOut, "Warning: Skipping build provenance attestation verification (--skip-attestation).")
 	}
 
 	_ = os.Chmod(tmpPath, 0755) //nolint:gosec // G302: self-updated binary must be executable
 
-	oldPath := exePath + ".old"
-	_ = os.Remove(oldPath)
+	if goos == "windows" {
+		oldPath := exePath + ".old"
+		_ = os.Remove(oldPath)
 
-	if err := os.Rename(exePath, oldPath); err != nil {
-		_ = os.Remove(tmpPath)
-		if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
-			return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+		if err := os.Rename(exePath, oldPath); err != nil {
+			_ = os.Remove(tmpPath)
+			if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
+				return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+			}
+			return fmt.Errorf("failed to move running binary: %w", err)
 		}
-		return fmt.Errorf("failed to move running binary: %w", err)
-	}
 
-	if err := os.Rename(tmpPath, exePath); err != nil {
-		// Rollback
-		_ = os.Rename(oldPath, exePath)
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("failed to replace binary with new version: %w", err)
-	}
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			// Rollback
+			_ = os.Rename(oldPath, exePath)
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("failed to replace binary with new version: %w", err)
+		}
 
-	// Best-effort cleanup of .old binary (on Windows this may remain until next update)
-	_ = os.Remove(oldPath)
+		// Best-effort cleanup of .old binary (on Windows this may remain until next update)
+		_ = os.Remove(oldPath)
+	} else {
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			_ = os.Remove(tmpPath)
+			if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
+				return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+			}
+			return fmt.Errorf("failed to replace binary with new version: %w", err)
+		}
+	}
 
 	if opts.json {
 		updated := true
@@ -969,6 +997,7 @@ func newSelfUpdateCmd() *cobra.Command {
 				exePath,
 				opts,
 				cmd.OutOrStdout(),
+				cmd.ErrOrStderr(),
 			)
 		},
 	}

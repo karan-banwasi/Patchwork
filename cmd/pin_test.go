@@ -192,3 +192,61 @@ func TestPinCmd_RicherFlagsAndOutput(t *testing.T) {
 		t.Errorf("expected unpinned output, got: %s", buf.String())
 	}
 }
+
+func TestPinCmd_ValidationAndPreserveExistingFields(t *testing.T) {
+	tmpCfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("PATCHWORK_CONFIG", tmpCfg)
+
+	// Invalid version constraint rejected
+	c1 := NewRootCmd()
+	c1.SetArgs([]string{"pin", "npm:node", "--version", ">>2.0"})
+	if err := c1.Execute(); err == nil || !strings.Contains(err.Error(), "invalid version constraint") {
+		t.Fatalf("expected invalid version constraint error, got: %v", err)
+	}
+
+	// Zero or negative expiry duration rejected
+	for _, badExp := range []string{"0d", "-5d", "0s", "-1h"} {
+		c := NewRootCmd()
+		c.SetArgs([]string{"pin", "npm:node", "--expires", badExp})
+		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "positive") {
+			t.Fatalf("expected positive expiry error for %q, got: %v", badExp, err)
+		}
+	}
+
+	// Whitespace-only package ID rejected
+	cBlank := NewRootCmd()
+	cBlank.SetArgs([]string{"pin", "   "})
+	if err := cBlank.Execute(); err == nil {
+		t.Fatalf("expected error for blank package ID")
+	}
+
+	// Initial pin with version & expiry
+	cInit := NewRootCmd()
+	cInit.SetArgs([]string{"pin", "npm:node", "--version", "<23", "--expires", "2029-12-31"})
+	if err := cInit.Execute(); err != nil {
+		t.Fatalf("initial pin failed: %v", err)
+	}
+
+	// Updating only --reason preserves existing version and expiry
+	var out bytes.Buffer
+	cUpdate := NewRootCmd()
+	cUpdate.SetOut(&out)
+	cUpdate.SetArgs([]string{"pin", "npm:node", "--reason", "legacy driver"})
+	if err := cUpdate.Execute(); err != nil {
+		t.Fatalf("update pin reason failed: %v", err)
+	}
+
+	var listBuf bytes.Buffer
+	cList := NewRootCmd()
+	cList.SetOut(&listBuf)
+	cList.SetArgs([]string{"pinned", "--json"})
+	if err := cList.Execute(); err != nil {
+		t.Fatalf("pinned --json failed: %v", err)
+	}
+	jsonOut := listBuf.String()
+	if !strings.Contains(jsonOut, `"version": "<23"`) ||
+		!strings.Contains(jsonOut, `"reason": "legacy driver"`) ||
+		!strings.Contains(jsonOut, `"expires_at": "2029-12-31T23:59:59Z"`) {
+		t.Errorf("expected preserved version & expires alongside updated reason, got:\n%s", jsonOut)
+	}
+}

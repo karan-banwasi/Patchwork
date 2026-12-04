@@ -47,9 +47,9 @@ type rekorKeyEntry struct {
 }
 
 type attestationTrustRoot struct {
-	fulcioRoots             *x509.CertPool
-	fulcioIntermediateDERs  [][]byte
-	rekorKeys               map[string]rekorKeyEntry
+	fulcioRoots            *x509.CertPool
+	fulcioIntermediateDERs [][]byte
+	rekorKeys              map[string]rekorKeyEntry
 }
 
 type trustedRootJSON struct {
@@ -409,7 +409,7 @@ func verifyRekorSET(pub any, bodyB64 string, integratedTime int64, logIDHex stri
 
 	canonical := fmt.Sprintf(`{"body":%s,"integratedTime":%d,"logID":%s,"logIndex":%d}`, string(bodyJSON), integratedTime, string(idJSON), logIndex)
 	if !verifyRekorSignature(pub, []byte(canonical), setSig) {
-		return errors.New("Rekor SET signature verification failed")
+		return errors.New("rekor SET signature verification failed")
 	}
 	return nil
 }
@@ -496,7 +496,7 @@ func verifyRekorInclusionProof(pub any, proof *struct {
 		return err
 	}
 	if !bytes.Equal(computedRoot, cpRootBytes) {
-		return errors.New("Merkle inclusion proof root hash mismatch")
+		return errors.New("merkle inclusion proof root hash mismatch")
 	}
 	return nil
 }

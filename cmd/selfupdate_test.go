@@ -361,6 +361,11 @@ func TestDetectManagedInstall(t *testing.T) {
 		t.Errorf("expected scoop managed install error, got: %v", err)
 	}
 
+	chocoExe := `C:\ProgramData\chocolatey\bin\pw.exe`
+	if err := detectManagedInstall(chocoExe); err == nil || !strings.Contains(err.Error(), "choco upgrade") {
+		t.Errorf("expected chocolatey managed install error, got: %v", err)
+	}
+
 	brewExe := `/opt/homebrew/Cellar/patchwork/1.0.0/bin/pw`
 	if err := detectManagedInstall(brewExe); err == nil || !strings.Contains(err.Error(), "brew upgrade") {
 		t.Errorf("expected brew managed install error, got: %v", err)
@@ -369,6 +374,11 @@ func TestDetectManagedInstall(t *testing.T) {
 	intelBrewExe := `/usr/local/Cellar/pw/0.3.3/bin/pw`
 	if err := detectManagedInstall(intelBrewExe); err == nil || !strings.Contains(err.Error(), "brew upgrade") {
 		t.Errorf("expected Intel macOS Cellar/pw brew managed install error, got: %v", err)
+	}
+
+	snapExe := `/snap/patchwork/12/bin/pw`
+	if err := detectManagedInstall(snapExe); err == nil || !strings.Contains(err.Error(), "snap refresh") {
+		t.Errorf("expected snap managed install error, got: %v", err)
 	}
 
 	nixExe := `/nix/store/abc123-pw-0.3.3/bin/pw`
@@ -1857,4 +1867,71 @@ func TestSelfUpdate_DefaultClientHasNoGlobalTimeout(t *testing.T) {
 	if c.Timeout != 0 {
 		t.Fatalf("expected default self-update client Timeout == 0 (per-request context controls timeout), got %s", c.Timeout)
 	}
+}
+
+func TestSelfUpdate_MediumFixes(t *testing.T) {
+	t.Run("--skip-attestation warning goes to stderr not stdout", func(t *testing.T) {
+		const baseURL = "https://mock.github.test"
+		payload := []byte("new-binary-payload")
+		sum := sha256.Sum256(payload)
+		validHash := hex.EncodeToString(sum[:])
+
+		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/karan-banwasi/Patchwork/releases/latest":
+				rel := ghRelease{
+					TagName: "v9.9.9",
+					Assets: []ghAsset{
+						{Name: "pw-linux-amd64", BrowserDownloadURL: baseURL + "/dl/pw-linux-amd64"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: baseURL + "/dl/SHA256SUMS"},
+					},
+				}
+				_ = json.NewEncoder(w).Encode(rel)
+			case "/dl/SHA256SUMS":
+				_, _ = fmt.Fprintf(w, "%s  pw-linux-amd64\n", validHash)
+			case "/dl/pw-linux-amd64":
+				_, _ = w.Write(payload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+
+		exePath := filepath.Join(t.TempDir(), "pw")
+		_ = os.WriteFile(exePath, []byte("old"), 0755)
+		var out, errOut bytes.Buffer
+		err := performSelfUpdate(context.Background(), client, baseURL, "v1.0.0", "linux", "amd64", exePath, selfUpdateOptions{skipAttestation: true}, &out, &errOut)
+		if err != nil {
+			t.Fatalf("performSelfUpdate failed: %v", err)
+		}
+		if strings.Contains(out.String(), "Skipping build provenance") {
+			t.Errorf("expected skip-attestation warning NOT on stdout, got stdout:\n%s", out.String())
+		}
+		if !strings.Contains(errOut.String(), "Skipping build provenance") {
+			t.Errorf("expected skip-attestation warning on stderr, got stderr:\n%s", errOut.String())
+		}
+	})
+
+	t.Run("shouldSuppressUpdateNotice suppresses config list, schedule run, and --bar", func(t *testing.T) {
+		origVer := version
+		version = "v1.0.0"
+		t.Cleanup(func() { version = origVer })
+		t.Setenv("PATCHWORK_OFFLINE", "")
+		t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+
+		for _, args := range [][]string{
+			{"config", "list"},
+			{"schedule", "run"},
+			{"schedule", "status", "--bar"},
+		} {
+			root := NewRootCmd()
+			sub, _, err := root.Find(args)
+			if err != nil {
+				t.Fatalf("Find(%v) failed: %v", args, err)
+			}
+			_ = sub.ParseFlags(args)
+			if !shouldSuppressUpdateNotice(sub) {
+				t.Errorf("expected shouldSuppressUpdateNotice=true for %v", args)
+			}
+		}
+	})
 }

@@ -30,7 +30,7 @@ var (
 	miseIDRe       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-/:@]{0,127}$`)
 	asdfIDRe       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._\-]{0,127}$`)
 	vscodeIDRe     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.\-_]{0,127}\.[a-zA-Z0-9][a-zA-Z0-9.\-_]{0,127}$`)
-	versionRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_\-~:@]{0,127}$`)
+	versionRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_\-~:@!]{0,127}$`)
 )
 
 func checkCommonID(id string) error {
@@ -117,7 +117,14 @@ func ValidatePSResourceID(id string) error {
 
 // ValidateAptID validates an APT / Debian package identifier.
 func ValidateAptID(id string) error {
-	return validateWithPattern(id, aptIDRe)
+	if err := validateWithPattern(id, aptIDRe); err != nil {
+		return err
+	}
+	base, _, _ := strings.Cut(id, ":")
+	if strings.HasSuffix(base, "-") {
+		return fmt.Errorf("invalid apt package id %q: must not end with '-'", id)
+	}
+	return nil
 }
 
 // ValidateDnfID validates a DNF / RPM package identifier.

@@ -572,6 +572,9 @@ func EvaluateConstraint(ecosystem, versionStr, constraint string) (bool, error) 
 		if ref == "" {
 			return false, fmt.Errorf("invalid constraint %q: missing version operand", clause)
 		}
+		if strings.HasPrefix(ref, "<") || strings.HasPrefix(ref, ">") || strings.HasPrefix(ref, "=") || strings.HasPrefix(ref, "~") || strings.HasPrefix(ref, "^") || strings.HasPrefix(ref, "!") || strings.ContainsAny(ref, " \t\r\n") || !strings.ContainsAny(ref, "0123456789") {
+			return false, fmt.Errorf("invalid constraint %q: invalid version operand %q", clause, ref)
+		}
 
 		switch op {
 		case "<":

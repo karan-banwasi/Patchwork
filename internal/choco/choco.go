@@ -109,7 +109,7 @@ func chocoPath() (string, error) {
 
 // GetAvailableUpdates runs `choco outdated --limit-output` to fetch available updates.
 func (c *ChocoManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
-	exe, err := chocoPath()
+	exe, err := c.resolveExe()
 	if err != nil {
 		return nil, err
 	}

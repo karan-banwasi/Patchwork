@@ -549,3 +549,49 @@ func TestSendNotificationAndEscaping(t *testing.T) {
 		t.Errorf("expected error for unsupported OS")
 	}
 }
+
+func TestMediumScheduleFixes(t *testing.T) {
+	ctx := context.Background()
+
+	// Linux notify-send escapes Pango markup in body
+	linuxRunner := &mockRunner{}
+	if err := SendNotification(ctx, linuxRunner, "linux", "Updates", "<b>pkg</b> & more"); err != nil {
+		t.Fatalf("linux SendNotification failed: %v", err)
+	}
+	lArgs := linuxRunner.calls[0].args
+	if got := lArgs[3]; got != "&lt;b&gt;pkg&lt;/b&gt; &amp; more" {
+		t.Errorf("expected Pango-escaped body, got %q", got)
+	}
+
+	// Systemd ExecStart escapes % and $
+	svc, err := GenerateSystemdService("/opt/100%/$HOME/pw", true)
+	if err != nil {
+		t.Fatalf("GenerateSystemdService failed: %v", err)
+	}
+	if !strings.Contains(svc, `ExecStart=/opt/100%%/$$HOME/pw schedule run --quiet --notify`) {
+		t.Errorf("expected escaped %% and $ in systemd ExecStart, got:\n%s", svc)
+	}
+
+	// Non-divisible cron durations snap to uniform divisors
+	if got := cronScheduleFromDuration(45 * time.Minute); got != "0 * * * *" {
+		t.Errorf("45m cron = %q, want %q", got, "0 * * * *")
+	}
+	if got := cronScheduleFromDuration(90 * time.Minute); got != "0 */2 * * *" {
+		t.Errorf("90m cron = %q, want %q", got, "0 */2 * * *")
+	}
+	if got := cronScheduleFromDuration(5 * time.Hour); got != "0 */6 * * *" {
+		t.Errorf("5h cron = %q, want %q", got, "0 */6 * * *")
+	}
+
+	// isRegisteredWindows propagates unexpected stderr errors
+	errRunner := &mockRunner{
+		fn: func(ctx context.Context, name string, args []string, stdin string, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("ERROR: Access is denied."))
+			return errors.New("exit status 5")
+		},
+	}
+	sched := &Scheduler{Runner: errRunner, GOOS: "windows", BinaryPath: `C:\pw.exe`}
+	if _, err := sched.IsRegistered(ctx); err == nil {
+		t.Errorf("expected IsRegistered to propagate Access is denied error")
+	}
+}

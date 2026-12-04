@@ -104,7 +104,7 @@ func runElevated(ctx context.Context, exe string, args ...string) error {
 		return fmt.Errorf("UAC elevation canceled or failed: %w", callErr)
 	}
 	if sei.hProcess != 0 {
-		defer windows.CloseHandle(sei.hProcess)
+		defer func() { _ = windows.CloseHandle(sei.hProcess) }()
 		for {
 			event, waitErr := windows.WaitForSingleObject(sei.hProcess, 250)
 			if event == windows.WAIT_OBJECT_0 {

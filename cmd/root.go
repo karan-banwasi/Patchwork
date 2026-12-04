@@ -123,6 +123,25 @@ func NewRootCmd() *cobra.Command {
 		newScheduleCmd(),
 	)
 
+	// Cancel the background passive update check even if RunE returns an error (Cobra skips PersistentPostRun on error).
+	var wrapRunE func(c *cobra.Command)
+	wrapRunE = func(c *cobra.Command) {
+		if c.RunE != nil {
+			orig := c.RunE
+			c.RunE = func(target *cobra.Command, args []string) error {
+				err := orig(target, args)
+				if err != nil && noticeHandle != nil && noticeHandle.cancel != nil {
+					noticeHandle.cancel()
+				}
+				return err
+			}
+		}
+		for _, sub := range c.Commands() {
+			wrapRunE(sub)
+		}
+	}
+	wrapRunE(cmd)
+
 	return cmd
 }
 

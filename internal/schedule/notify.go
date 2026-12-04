@@ -41,6 +41,12 @@ func escapeAppleScriptString(s string) string {
 	return clean
 }
 
+// escapePangoMarkup escapes characters with Pango markup meaning for notify-send bodies.
+func escapePangoMarkup(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
+}
+
 // SendNotification dispatches a native desktop notification using zero-dependency
 // platform mechanisms (PowerShell Toast/Balloon on Windows, osascript on macOS,
 // notify-send on Linux). Inputs are sanitized and escaped to prevent injection.
@@ -117,7 +123,8 @@ func SendNotification(ctx context.Context, runner pm.Runner, goos, title, messag
 	case "linux":
 		var stderr bytes.Buffer
 		// "--" terminates options so package names or titles beginning with "-" cannot be parsed as flags.
-		args := []string{"--app-name=Patchwork", "--", cleanTitle, cleanMsg}
+		// Escape Pango markup in notification body so package names containing '<', '>', '&' render literally.
+		args := []string{"--app-name=Patchwork", "--", cleanTitle, escapePangoMarkup(cleanMsg)}
 		if err := runner.Run(ctx, "notify-send", args, nil, &bytes.Buffer{}, &stderr); err != nil {
 			msg := strings.TrimSpace(stderr.String())
 			if msg != "" {

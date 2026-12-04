@@ -679,3 +679,61 @@ func TestRegistry_OfflineMode(t *testing.T) {
 		t.Errorf("expected cargo offline skip warning, got: %v", warnings)
 	}
 }
+
+type mockRefreshAndFetchManager struct {
+	mockManager
+	refreshDelay time.Duration
+	fetchErr     error
+}
+
+func (m *mockRefreshAndFetchManager) Refresh(ctx context.Context) error {
+	if m.refreshDelay > 0 {
+		select {
+		case <-time.After(m.refreshDelay):
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestRegistry_IsDisabled_SiblingAliases(t *testing.T) {
+	m := &mockManager{name: "psresource", aliases: []string{"powershell", "psget"}, available: true}
+	reg := NewRegistry(m)
+	reg.SetDisabled([]string{"powershell"})
+
+	if !reg.IsDisabled("psresource") {
+		t.Errorf("expected canonical name psresource to be disabled")
+	}
+	if !reg.IsDisabled("powershell") {
+		t.Errorf("expected disabled alias powershell to be disabled")
+	}
+	if !reg.IsDisabled("psget") {
+		t.Errorf("expected sibling alias psget to be disabled when powershell is disabled")
+	}
+}
+
+func TestRegistry_FetchUpdates_IsolatedRefreshTimeout(t *testing.T) {
+	m := &mockRefreshAndFetchManager{
+		mockManager: mockManager{
+			name:      "apt",
+			available: true,
+			updates:   []PackageUpdate{{Name: "curl", Id: "curl", Version: "1.0", AvailableVersion: "1.1", ManagerName: "apt"}},
+		},
+		refreshDelay: 250 * time.Millisecond,
+	}
+	reg := NewRegistry(m)
+	reg.FetchTimeout = 40 * time.Millisecond
+
+	updates, warnings, err := reg.FetchUpdates(context.Background(), "apt")
+	if err != nil {
+		t.Fatalf("expected fetch to succeed even after refresh timeout, got: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "curl" {
+		t.Fatalf("expected 1 update after isolated refresh timeout, got: %+v", updates)
+	}
+	if len(warnings) == 0 || !strings.Contains(warnings[0].Error(), "refresh timed out") {
+		t.Errorf("expected refresh timeout warning, got: %v", warnings)
+	}
+}
