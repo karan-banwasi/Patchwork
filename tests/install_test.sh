@@ -138,6 +138,43 @@ assert_failure "--skip-attestation and --require-attestation conflict" \
 assert_failure "Unknown argument fails" \
     sh "$INSTALL_SH" --invalid-flag
 
+assert_failure "Missing value for --install-dir fails cleanly" \
+    sh "$INSTALL_SH" --install-dir
+
+assert_failure "Missing value for --repo fails cleanly" \
+    sh "$INSTALL_SH" --repo
+
+assert_failure "Invalid --repo path traversal rejected" \
+    sh "$INSTALL_SH" --repo "../bad"
+
+assert_failure "Invalid --repo extra slash rejected" \
+    sh "$INSTALL_SH" --repo "foo/bar/baz"
+
+assert_failure "Invalid --repo whitespace rejected" \
+    sh "$INSTALL_SH" --repo "foo bar"
+
+# Test 7: validate_repo and extract_asset_url
+printf "\n--- Testing validate_repo & extract_asset_url ---\n"
+assert_success "validate_repo accepts owner/repo" \
+    validate_repo "karan-banwasi/Patchwork"
+assert_failure "validate_repo rejects ../bad" \
+    validate_repo "../bad"
+assert_failure "validate_repo rejects extra path segment" \
+    validate_repo "owner/repo/extra"
+
+MINIFIED_JSON='{"assets":[{"name":"pw-linux-amd64.sigstore.json","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/pw-linux-amd64.sigstore.json"},{"name":"my-pw-linux-amd64","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/my-pw-linux-amd64"},{"name":"pw-linux-amd64","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/pw-linux-amd64"},{"name":"SHA256SUMS","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/SHA256SUMS"}]}'
+assert_eq "https://github.com/o/r/releases/download/v1.0.0/pw-linux-amd64" \
+    "$(extract_asset_url "$MINIFIED_JSON" "pw-linux-amd64")" \
+    "extract_asset_url handles minified JSON and ignores prefix/suffix collisions"
+
+assert_eq "https://github.com/o/r/releases/download/v1.0.0/SHA256SUMS" \
+    "$(extract_asset_url "$MINIFIED_JSON" "SHA256SUMS")" \
+    "extract_asset_url extracts SHA256SUMS from minified JSON"
+
+HTTP_ONLY_JSON='{"assets":[{"name":"pw-linux-amd64","browser_download_url":"http://insecure.example.com/pw-linux-amd64"}]}'
+assert_failure "extract_asset_url rejects non-HTTPS URLs" \
+    extract_asset_url "$HTTP_ONLY_JSON" "pw-linux-amd64"
+
 # Cleanup
 rm -rf "$TEST_TMP"
 

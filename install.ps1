@@ -164,6 +164,117 @@ function Set-LocalCodeSignature {
     Write-Host "Locally Authenticode-signed $BinaryPath ($certSubject)." -ForegroundColor Green
 }
 
+function Update-UserPathRegistry {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+        [hashtable]$MockRegistry = $null,
+        [switch]$SkipBroadcast
+    )
+
+    $normalizedTarget = ([Environment]::ExpandEnvironmentVariables($InstallDir)).Trim().TrimEnd('\')
+    $rawUserPath = ""
+    $valueKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+
+    $key = $null
+    $updated = $false
+    try {
+        if ($null -ne $MockRegistry) {
+            if ($MockRegistry.ContainsKey("Value") -and $null -ne $MockRegistry["Value"]) {
+                $rawUserPath = [string]$MockRegistry["Value"]
+            }
+            if ($MockRegistry.ContainsKey("Kind") -and $null -ne $MockRegistry["Kind"]) {
+                $existingKind = [Microsoft.Win32.RegistryValueKind]$MockRegistry["Kind"]
+                if ($existingKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString -or $existingKind -eq [Microsoft.Win32.RegistryValueKind]::String) {
+                    $valueKind = $existingKind
+                }
+            }
+        } else {
+            $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $true)
+            if (-not $key) {
+                $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+            }
+            $existingRaw = $key.GetValue("Path", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($null -ne $existingRaw) {
+                $rawUserPath = [string]$existingRaw
+                try {
+                    $existingKind = $key.GetValueKind("Path")
+                    if ($existingKind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString -or $existingKind -eq [Microsoft.Win32.RegistryValueKind]::String) {
+                        $valueKind = $existingKind
+                    }
+                } catch {
+                    $valueKind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+                }
+            }
+        }
+
+        $entries = @($rawUserPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $alreadyPresent = $false
+        foreach ($entry in $entries) {
+            $expanded = ([Environment]::ExpandEnvironmentVariables($entry)).Trim().TrimEnd('\')
+            if ($expanded -ieq $normalizedTarget) {
+                $alreadyPresent = $true
+                break
+            }
+        }
+
+        if (-not $alreadyPresent) {
+            Write-Host "Adding $InstallDir to User PATH..." -ForegroundColor Yellow
+            $cleanUserPath = $rawUserPath.TrimEnd(';')
+            $newUserPath = if ([string]::IsNullOrWhiteSpace($cleanUserPath)) { $InstallDir } else { "$cleanUserPath;$InstallDir" }
+            if ($null -ne $MockRegistry) {
+                $MockRegistry["Value"] = $newUserPath
+                $MockRegistry["Kind"] = $valueKind
+            } else {
+                $key.SetValue("Path", $newUserPath, $valueKind)
+            }
+            $updated = $true
+        }
+    } finally {
+        if ($key) {
+            $key.Dispose()
+        }
+    }
+
+    if ($updated -and -not $SkipBroadcast) {
+        $procEntries = @($env:PATH -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $inProc = $false
+        foreach ($entry in $procEntries) {
+            if ($entry.Trim().TrimEnd('\') -ieq $normalizedTarget) {
+                $inProc = $true
+                break
+            }
+        }
+        if (-not $inProc) {
+            $env:PATH = if ([string]::IsNullOrWhitespace($env:PATH)) { $InstallDir } else { "$($env:PATH.TrimEnd(';'));$InstallDir" }
+        }
+
+        # Broadcast WM_SETTINGCHANGE so running terminal windows update environment without restarting
+        try {
+            if (-not ('Win32.NativeMethods' -as [type])) {
+                Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition @"
+                    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
+                    public static extern IntPtr SendMessageTimeout(
+                        IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam,
+                        uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+"@
+            }
+            $HWND_BROADCAST = [IntPtr]0xffff
+            $WM_SETTINGCHANGE = 0x001A
+            $SMTO_ABORTIFHUNG = 0x0002
+            $result = [UIntPtr]::Zero
+            [Win32.NativeMethods]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", $SMTO_ABORTIFHUNG, 5000, [ref]$result) | Out-Null
+        } catch {
+            # Ignore notification failures if P/Invoke is restricted
+        }
+
+        Write-Host "PATH updated successfully." -ForegroundColor Green
+    }
+
+    return $updated
+}
+
 # If dot-sourced or called with -FunctionsOnly, return early after defining functions
 if ($FunctionsOnly -or $MyInvocation.InvocationName -eq '.') {
     return
@@ -215,20 +326,26 @@ $downloaded = $false
 
 # 1. Try downloading latest stable release via GitHub CLI
 if ($hasGh) {
+    $ghTmpDir = Join-Path $env:TEMP "pw-gh-$tmpId"
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
+        New-Item -ItemType Directory -Path $ghTmpDir -Force | Out-Null
         Write-Host "Attempting download of latest release via GitHub CLI..." -ForegroundColor Cyan
         # Try downloading binary + SHA256SUMS first
-        & gh release download -R $repo -p $assetName -p $shaSumsName -D $env:TEMP --clobber 2>$null
-        $ghAssetPath = Join-Path $env:TEMP $assetName
-        $ghShaPath = Join-Path $env:TEMP $shaSumsName
+        $global:LASTEXITCODE = 0
+        & gh release download -R $repo -p $assetName -p $shaSumsName -D $ghTmpDir 2>&1 | Out-Null
+        $ghAssetPath = Join-Path $ghTmpDir $assetName
+        $ghShaPath = Join-Path $ghTmpDir $shaSumsName
         if ($LASTEXITCODE -eq 0 -and (Test-Path -Path $ghAssetPath) -and (Test-Path -Path $ghShaPath)) {
             Move-Item -Path $ghAssetPath -Destination $tmpExe -Force
             Move-Item -Path $ghShaPath -Destination $tmpManifest -Force
             $downloaded = $true
         } else {
             # Fallback: try downloading binary + legacy Winget manifest
-            & gh release download -R $repo -p $assetName -p $legacyManifestName -D $env:TEMP --clobber 2>$null
-            $ghLegacyPath = Join-Path $env:TEMP $legacyManifestName
+            $global:LASTEXITCODE = 0
+            & gh release download -R $repo -p $assetName -p $legacyManifestName -D $ghTmpDir 2>&1 | Out-Null
+            $ghLegacyPath = Join-Path $ghTmpDir $legacyManifestName
             if ($LASTEXITCODE -eq 0 -and (Test-Path -Path $ghAssetPath) -and (Test-Path -Path $ghLegacyPath)) {
                 Move-Item -Path $ghAssetPath -Destination $tmpExe -Force
                 Move-Item -Path $ghLegacyPath -Destination $tmpManifest -Force
@@ -238,8 +355,8 @@ if ($hasGh) {
     } catch {
         Write-Verbose "GitHub CLI download did not succeed ($($_.Exception.Message)); falling back to REST API."
     } finally {
-        # Clean up any leftover un-moved assets in TEMP
-        Remove-Item -Path (Join-Path $env:TEMP $assetName), (Join-Path $env:TEMP $shaSumsName), (Join-Path $env:TEMP $legacyManifestName) -Force -ErrorAction SilentlyContinue
+        $ErrorActionPreference = $prevEap
+        Remove-Item -Path $ghTmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -325,49 +442,12 @@ try {
     exit 1
 }
 
-# Update User PATH if needed
+# Update User PATH if needed (preserving REG_EXPAND_SZ entries)
 try {
-    $userPath = [Environment]::GetEnvironmentVariable("Path", [EnvironmentVariableTarget]::User)
+    $null = Update-UserPathRegistry -InstallDir $installDir
 } catch {
-    $userPath = $null
-}
-$cleanUserPath = if ($userPath) { $userPath.TrimEnd(';') } else { "" }
-if (($cleanUserPath -split ';') -notcontains $installDir) {
-    Write-Host "Adding $installDir to User PATH..." -ForegroundColor Yellow
-    $newUserPath = if ([string]::IsNullOrWhitespace($cleanUserPath)) { $installDir } else { "$cleanUserPath;$installDir" }
-    
-    $pathUpdated = $false
-    try {
-        [Environment]::SetEnvironmentVariable("Path", $newUserPath, [EnvironmentVariableTarget]::User)
-        $pathUpdated = $true
-    } catch {
-        Write-Warning "Could not update User PATH in registry: $($_.Exception.Message). Please add $installDir to PATH manually."
-    }
-
+    Write-Warning "Could not update User PATH in registry: $($_.Exception.Message). Please add $installDir to PATH manually."
     $env:PATH = if ([string]::IsNullOrWhitespace($env:PATH)) { $installDir } else { "$($env:PATH.TrimEnd(';'));$installDir" }
-
-    if ($pathUpdated) {
-        # Broadcast WM_SETTINGCHANGE so running terminal windows update environment without restarting
-        try {
-            if (-not ('Win32.NativeMethods' -as [type])) {
-                Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition @"
-                    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
-                    public static extern IntPtr SendMessageTimeout(
-                        IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam,
-                        uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
-"@
-            }
-            $HWND_BROADCAST = [IntPtr]0xffff
-            $WM_SETTINGCHANGE = 0x001A
-            $SMTO_ABORTIFHUNG = 0x0002
-            $result = [UIntPtr]::Zero
-            [Win32.NativeMethods]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", $SMTO_ABORTIFHUNG, 5000, [ref]$result) | Out-Null
-        } catch {
-            # Ignore notification failures if P/Invoke is restricted
-        }
-
-        Write-Host "PATH updated successfully." -ForegroundColor Green
-    }
 }
 
 $verified = $false

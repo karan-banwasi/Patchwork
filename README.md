@@ -93,6 +93,7 @@ wget -qO- https://raw.githubusercontent.com/karan-banwasi/Patchwork/main/install
 Install `pw` directly via repository tap:
 
 ```bash
+brew tap karan-banwasi/patchwork https://github.com/karan-banwasi/Patchwork
 brew install karan-banwasi/patchwork/pw
 ```
 

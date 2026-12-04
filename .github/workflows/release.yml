@@ -79,6 +79,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
 
+      - name: Run installer script tests
+        if: runner.os != 'Windows'
+        run: sh tests/install_test.sh
+
       - name: Upload coverage profile
         if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -113,8 +117,12 @@ jobs:
           upload-release-assets: false
 
   lint:
-    name: Lint (golangci-lint)
-    runs-on: ubuntu-latest
+    name: Lint (golangci-lint - ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
@@ -194,8 +202,8 @@ jobs:
             NEW_TAG="${GITHUB_REF#refs/tags/}"
             NEW_VERSION="${NEW_TAG#v}"
           else
-            # Get the latest tag safely without failing under set -e
-            LATEST_TAG=$(git tag -l "v*" | sort -V | tail -n 1)
+            # Get the latest stable semver tag safely without failing under set -e
+            LATEST_TAG=$(git tag -l "v*" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
             if [ -z "$LATEST_TAG" ]; then
               LATEST_TAG="v0.0.0"
             fi
@@ -234,14 +242,14 @@ jobs:
           go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64,386 --product-version "$NEW_VERSION" --file-version "$NEW_VERSION"
           
           # Cross-compile for Windows natively (amd64 and arm64) from Ubuntu
-          GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw.exe .
-          GOOS=windows GOARCH=arm64 go build -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-arm64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-arm64.exe .
 
           # Cross-compile for macOS (Darwin arm64 and amd64) and Linux (amd64 and arm64)
-          GOOS=darwin GOARCH=arm64 go build -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-darwin-arm64 .
-          GOOS=darwin GOARCH=amd64 go build -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-darwin-amd64 .
-          GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-amd64 .
-          GOOS=linux GOARCH=arm64 go build -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-darwin-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-darwin-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-arm64 .
           
           # ---------------------------------------------------------------------------------
           # Authenticode Code Signing Step (Azure Trusted Signing via Jsign)
@@ -302,6 +310,10 @@ jobs:
             patchwork.spdx.json
 
           # Create a GitHub Release as a draft with compiled binaries, Cosign bundles, SBOM, and Winget manifests
+          RELEASE_FLAGS=(--title "Release $NEW_TAG" --generate-notes --draft)
+          if [[ "$NEW_TAG" == *-* ]]; then
+            RELEASE_FLAGS+=(--prerelease)
+          fi
           gh release create "$NEW_TAG" \
             pw.exe pw.exe.sigstore.json \
             pw-arm64.exe pw-arm64.exe.sigstore.json \
@@ -314,7 +326,7 @@ jobs:
             KaranBanwasi.Patchwork.yaml \
             KaranBanwasi.Patchwork.locale.en-US.yaml \
             KaranBanwasi.Patchwork.installer.yaml \
-            --title "Release $NEW_TAG" --generate-notes --draft
+            "${RELEASE_FLAGS[@]}"
 
       - name: Attest Build Provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -369,8 +381,10 @@ jobs:
           TARBALL_SHA=$(sha256sum "$TARBALL_PATH" | awk '{print tolower($1)}')
 
           rm -rf /tmp/manifest-sync
+          trap 'rm -rf /tmp/manifest-sync' EXIT
+          gh auth setup-git --hostname github.com
           git clone --branch main --single-branch --depth 1 \
-            "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git" \
+            "https://github.com/${GH_REPO}.git" \
             /tmp/manifest-sync
           cd /tmp/manifest-sync
 
@@ -419,8 +433,12 @@ jobs:
             echo "WINGET_TOKEN is not configured; skipping automated publish to winget-pkgs."
             exit 0
           fi
+          if [[ "${NEW_TAG:-}" == *-* ]]; then
+            echo "Skipping winget-pkgs submission for pre-release ${NEW_TAG}."
+            exit 0
+          fi
           if [ -z "$NEW_VERSION" ]; then
-            LATEST_TAG=$(git tag -l "v*" | sort -V | tail -n 1)
+            LATEST_TAG=$(git tag -l "v*" | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sort -V | tail -n 1)
             NEW_VERSION=${LATEST_TAG#v}
           fi
           PKG_ID="KaranBanwasi.Patchwork"
@@ -428,14 +446,17 @@ jobs:
           GH_USER=$(gh api user --jq .login)
           git config --global user.name "$GH_USER"
           git config --global user.email "$GH_USER@users.noreply.github.com"
+          gh auth setup-git --hostname github.com
           
           # Ensure fork exists
           gh repo fork microsoft/winget-pkgs --clone=false || true
           
+          rm -rf /tmp/winget-pkgs
+          trap 'rm -rf /tmp/winget-pkgs' EXIT
           mkdir -p /tmp/winget-pkgs
           cd /tmp/winget-pkgs
           
-          git clone --filter=blob:none --no-checkout --depth 1 "https://x-access-token:${WINGET_TOKEN}@github.com/${GH_USER}/winget-pkgs.git" .
+          git clone --filter=blob:none --no-checkout --depth 1 "https://github.com/${GH_USER}/winget-pkgs.git" .
           git remote add upstream "https://github.com/microsoft/winget-pkgs.git"
           git fetch upstream master --depth 1
           

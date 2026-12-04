@@ -99,15 +99,21 @@ verify_sha256() {
   fi
 }
 
+curl_config_quote() {
+  printf '%s' "$1" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
 ACCESS_TOKEN="$AZURE_ACCESS_TOKEN"
 if [ -z "$ACCESS_TOKEN" ]; then
   TOKEN_URL="https://login.microsoftonline.com/${AZURE_TENANT_ID}/oauth2/v2.0/token"
   if [ -n "$AZURE_CLIENT_SECRET" ]; then
-    TOKEN_RESPONSE="$(curl -fsSL --show-error -X POST "$TOKEN_URL" \
-      --data-urlencode "grant_type=client_credentials" \
-      --data-urlencode "client_id=${AZURE_CLIENT_ID}" \
-      --data-urlencode "client_secret=${AZURE_CLIENT_SECRET}" \
-      --data-urlencode "scope=https://codesigning.azure.net/.default" 2>&1)" || {
+    TOKEN_RESPONSE="$({
+      printf 'request = "POST"\n'
+      printf 'data-urlencode = "grant_type=client_credentials"\n'
+      printf 'data-urlencode = "client_id=%s"\n' "$(curl_config_quote "$AZURE_CLIENT_ID")"
+      printf 'data-urlencode = "client_secret=%s"\n' "$(curl_config_quote "$AZURE_CLIENT_SECRET")"
+      printf 'data-urlencode = "scope=https://codesigning.azure.net/.default"\n'
+    } | curl -fsSL --show-error --config - "$TOKEN_URL" 2>&1)" || {
       echo "Error: Failed to obtain Azure Entra ID token via client secret." >&2
       exit 1
     }
@@ -116,9 +122,9 @@ if [ -z "$ACCESS_TOKEN" ]; then
       *\?*) OIDC_URL="${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=api://AzureADTokenExchange" ;;
       *)    OIDC_URL="${ACTIONS_ID_TOKEN_REQUEST_URL}?audience=api://AzureADTokenExchange" ;;
     esac
-    OIDC_RESPONSE="$(curl -fsSL --show-error \
-      -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
-      "$OIDC_URL" 2>&1)" || {
+    OIDC_RESPONSE="$({
+      printf 'header = "Authorization: bearer %s"\n' "$(curl_config_quote "$ACTIONS_ID_TOKEN_REQUEST_TOKEN")"
+    } | curl -fsSL --show-error --config - "$OIDC_URL" 2>&1)" || {
       echo "Error: Failed to fetch GitHub Actions OIDC token (ensure workflow job has 'id-token: write')." >&2
       exit 1
     }
@@ -127,12 +133,14 @@ if [ -z "$ACCESS_TOKEN" ]; then
       echo "Error: GitHub OIDC response did not include a token value." >&2
       exit 1
     fi
-    TOKEN_RESPONSE="$(curl -fsSL --show-error -X POST "$TOKEN_URL" \
-      --data-urlencode "grant_type=client_credentials" \
-      --data-urlencode "client_id=${AZURE_CLIENT_ID}" \
-      --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \
-      --data-urlencode "client_assertion=${OIDC_TOKEN}" \
-      --data-urlencode "scope=https://codesigning.azure.net/.default" 2>&1)" || {
+    TOKEN_RESPONSE="$({
+      printf 'request = "POST"\n'
+      printf 'data-urlencode = "grant_type=client_credentials"\n'
+      printf 'data-urlencode = "client_id=%s"\n' "$(curl_config_quote "$AZURE_CLIENT_ID")"
+      printf 'data-urlencode = "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer"\n'
+      printf 'data-urlencode = "client_assertion=%s"\n' "$(curl_config_quote "$OIDC_TOKEN")"
+      printf 'data-urlencode = "scope=https://codesigning.azure.net/.default"\n'
+    } | curl -fsSL --show-error --config - "$TOKEN_URL" 2>&1)" || {
       echo "Error: Failed to exchange GitHub OIDC JWT for Azure Trusted Signing token." >&2
       exit 1
     }

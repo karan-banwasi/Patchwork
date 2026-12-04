@@ -13,12 +13,25 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]'Tls12, Tls13'
+} catch {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+}
+
 $repo = "karan-banwasi/Patchwork"
 $pkgId = "KaranBanwasi.Patchwork"
 
+$token = if ($env:GH_TOKEN) { $env:GH_TOKEN } elseif ($env:GITHUB_TOKEN) { $env:GITHUB_TOKEN } else { "" }
+$headers = @{ "User-Agent" = "Patchwork-Manifest-Generator" }
+if ($token) {
+    $headers["Authorization"] = "Bearer $token"
+}
+
 if (-not $Version) {
     Write-Host "Fetching latest release from GitHub ($repo)..." -ForegroundColor Cyan
-    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing
+    $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers -UseBasicParsing
     $Version = $rel.tag_name
 }
 
@@ -27,21 +40,42 @@ $verClean = $Version.TrimStart("v")
 
 $urlX64 = "https://github.com/$repo/releases/download/$tag/pw.exe"
 $urlArm64 = "https://github.com/$repo/releases/download/$tag/pw-arm64.exe"
+$urlSums = "https://github.com/$repo/releases/download/$tag/SHA256SUMS"
 
-$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "patchwork-winget-$verClean"
+$tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) "patchwork-winget-$verClean-$([Guid]::NewGuid().ToString('N').Substring(0,8))"
 New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
 
 $x64File = Join-Path $tmpDir "pw.exe"
 $arm64File = Join-Path $tmpDir "pw-arm64.exe"
+$sumsFile = Join-Path $tmpDir "SHA256SUMS"
 
-Write-Host "Downloading $tag assets to calculate SHA256..." -ForegroundColor Cyan
-Invoke-WebRequest -Uri $urlX64 -OutFile $x64File -UseBasicParsing
-Invoke-WebRequest -Uri $urlArm64 -OutFile $arm64File -UseBasicParsing
+try {
+    Write-Host "Downloading $tag assets and SHA256SUMS..." -ForegroundColor Cyan
+    Invoke-WebRequest -Uri $urlX64 -OutFile $x64File -Headers $headers -UseBasicParsing
+    Invoke-WebRequest -Uri $urlArm64 -OutFile $arm64File -Headers $headers -UseBasicParsing
+    Invoke-WebRequest -Uri $urlSums -OutFile $sumsFile -Headers $headers -UseBasicParsing
 
-$shaX64 = (Get-FileHash -Path $x64File -Algorithm SHA256).Hash.ToUpper()
-$shaArm64 = (Get-FileHash -Path $arm64File -Algorithm SHA256).Hash.ToUpper()
+    $sumsContent = Get-Content -Path $sumsFile -Raw
+    $matchX64 = [regex]::Match($sumsContent, '(?m)^([A-Fa-f0-9]{64})\s+\*?(?:\.[\/\\])?pw\.exe\s*$')
+    $matchArm64 = [regex]::Match($sumsContent, '(?m)^([A-Fa-f0-9]{64})\s+\*?(?:\.[\/\\])?pw-arm64\.exe\s*$')
+    if (-not $matchX64.Success -or -not $matchArm64.Success) {
+        throw "Could not find expected pw.exe and pw-arm64.exe checksums in SHA256SUMS."
+    }
+    $expectedX64 = $matchX64.Groups[1].Value.ToUpper()
+    $expectedArm64 = $matchArm64.Groups[1].Value.ToUpper()
 
-Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    $shaX64 = (Get-FileHash -Path $x64File -Algorithm SHA256).Hash.ToUpper()
+    $shaArm64 = (Get-FileHash -Path $arm64File -Algorithm SHA256).Hash.ToUpper()
+
+    if ($shaX64 -ne $expectedX64) {
+        throw "SHA256 verification failed for pw.exe (expected $expectedX64, got $shaX64)."
+    }
+    if ($shaArm64 -ne $expectedArm64) {
+        throw "SHA256 verification failed for pw-arm64.exe (expected $expectedArm64, got $shaArm64)."
+    }
+} finally {
+    Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host "  x64 SHA256:   $shaX64" -ForegroundColor Green
 Write-Host "  arm64 SHA256: $shaArm64" -ForegroundColor Green
@@ -123,5 +157,10 @@ Write-Host "`nGenerated manifests in: $manifestDir" -ForegroundColor Cyan
 
 if (Get-Command winget -ErrorAction SilentlyContinue) {
     Write-Host "Validating manifests with 'winget validate'..." -ForegroundColor Cyan
+    $global:LASTEXITCODE = 0
     & winget validate --manifest $manifestDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "winget validate failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
 }
