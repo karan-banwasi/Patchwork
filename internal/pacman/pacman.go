@@ -219,7 +219,7 @@ func parsePacmanCheckupdates(output string) ([]pm.PackageUpdate, error) {
 	lines := strings.Split(output, "\n")
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "warning:") || strings.HasPrefix(line, "error:") {
+		if line == "" || strings.HasPrefix(line, "warning:") || strings.HasPrefix(line, "error:") || strings.Contains(line, "[ignored]") {
 			continue
 		}
 		m := pacmanLineRegex.FindStringSubmatch(line)

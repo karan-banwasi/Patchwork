@@ -86,3 +86,15 @@ func TestPSResource_UpgradePackage(t *testing.T) {
 		t.Errorf("expected untrusted repository guidance error, got: %v", err)
 	}
 }
+
+func TestPSResource_ScriptCapturesFindErrorsAndPrereleases(t *testing.T) {
+	if !strings.Contains(checkPSResourceScript, "-ErrorVariable findErr") {
+		t.Errorf("expected checkPSResourceScript to capture Find-PSResource errors via -ErrorVariable findErr")
+	}
+	if !strings.Contains(checkPSResourceScript, "$pkg.Prerelease") {
+		t.Errorf("expected checkPSResourceScript to preserve .Prerelease strings")
+	}
+	if strings.Contains(psResourceInstalledPreamble, "-Scope CurrentUser") {
+		t.Errorf("expected Get-InstalledPSResource not to restrict exclusively to CurrentUser")
+	}
+}

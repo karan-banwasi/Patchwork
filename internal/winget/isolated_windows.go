@@ -60,7 +60,7 @@ func runIsolatedUpgrade(ctx context.Context, exe string, id string, args []strin
 	cmd := exec.CommandContext(ctx, cmdExe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: windows.CREATE_NEW_CONSOLE | windows.CREATE_NEW_PROCESS_GROUP,
-		CmdLine:       fmt.Sprintf(`"%s" /d /c "%s"`, cmdExe, scriptPath),
+		CmdLine:       fmt.Sprintf(`"%s" /d /s /c ""%s""`, cmdExe, scriptPath),
 	}
 
 	runErr := cmd.Run()

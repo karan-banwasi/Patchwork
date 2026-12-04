@@ -43,9 +43,9 @@ func parseDnfInstalled(output string) []pm.InstalledPackage {
 	var pkgs []pm.InstalledPackage
 	seen := make(map[string]bool)
 
-	for _, rawLine := range strings.Split(output, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.EqualFold(line, "Installed Packages") {
+	for _, entry := range joinWrappedDnfLines(output) {
+		line := entry.text
+		if strings.EqualFold(line, "Installed Packages") {
 			continue
 		}
 		m := dnfLineRegex.FindStringSubmatch(line)

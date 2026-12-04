@@ -361,3 +361,27 @@ func TestBuildUpgradeArgsWithOptions_DisableAgreements(t *testing.T) {
 		}
 	}
 }
+
+func TestParseWingetOutput_SecondaryTableDifferentOffsetsAndEllipsis(t *testing.T) {
+	// Secondary section uses narrower column widths than the primary table, and includes a truncated ID row.
+	sampleOutput := "Name                                      Id                                     Version       Available     Source\n" +
+		"------------------------------------------------------------------------------------------------------------------\n" +
+		"Git                                       Git.Git                                2.40.0        2.41.0        winget\n" +
+		"Very Long Package Name                    Vendor.TruncatedPackage\u2026               1.0.0         2.0.0         winget\n" +
+		"\n" +
+		"The following packages have an upgrade available, but require explicit targeting for upgrade:\n" +
+		"Name                Id                  Version   Available  Source\n" +
+		"-------------------------------------------------------------------\n" +
+		"Pinned Tool         Vendor.PinnedTool   1.0.0     2.0.0      winget\n"
+
+	updates, err := parseWingetOutput(sampleOutput)
+	if err != nil {
+		t.Fatalf("parseWingetOutput failed: %v", err)
+	}
+	if len(updates) != 2 {
+		t.Fatalf("expected 2 updates (Git + Pinned Tool, skipping truncated ellipsis ID), got %d: %+v", len(updates), updates)
+	}
+	if updates[1].Id != "Vendor.PinnedTool" || updates[1].AvailableVersion != "2.0.0" {
+		t.Errorf("expected secondary table row parsed accurately, got %+v", updates[1])
+	}
+}

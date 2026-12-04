@@ -20,16 +20,26 @@ var (
 	chocoFailureLineRegex = regexp.MustCompile(`^\s*-\s+([^\s]+)(?:\s+\(exited\s+(-?\d+)\))?\s*-\s*(.*)$`)
 )
 
+func isChocoRebootExitCode(err error) bool {
+	code, ok := pm.ExtractExitCode(err)
+	return ok && (code == 3010 || code == 1641)
+}
+
 // ParseChocoUpgradeOutput parses Chocolatey stdout to determine per-package upgrade results.
 func ParseChocoUpgradeOutput(output string, ids []string) ([]pm.BulkPackageResult, bool) {
+	return parseChocoUpgradeOutputWithErr(output, ids, nil)
+}
+
+func parseChocoUpgradeOutputWithErr(output string, ids []string, runErr error) ([]pm.BulkPackageResult, bool) {
 	if len(ids) == 0 {
 		return nil, false
 	}
 
+	cleanOutput := pm.StripANSI(output)
 	succeededMap := make(map[string]bool)
 	failedMap := make(map[string]error)
 
-	lines := strings.Split(output, "\n")
+	lines := strings.Split(cleanOutput, "\n")
 	inFailuresSection := false
 
 	for _, line := range lines {
@@ -55,7 +65,7 @@ func ParseChocoUpgradeOutput(output string, ids []string) ([]pm.BulkPackageResul
 					}
 					continue
 				}
-			} else if len(trimmed) > 0 && !strings.Contains(trimmed, " ") {
+			} else if strings.HasPrefix(trimmed, "Chocolatey upgraded") || strings.HasPrefix(trimmed, "Chocolatey v") {
 				inFailuresSection = false
 			}
 		}
@@ -100,17 +110,21 @@ func ParseChocoUpgradeOutput(output string, ids []string) ([]pm.BulkPackageResul
 				ID:        id,
 				Succeeded: true,
 			}
-		} else if len(failedMap) == 0 && len(succeededMap) > 0 {
-			// If all reported items succeeded and no failures occurred
+		} else if runErr == nil && len(failedMap) == 0 && len(succeededMap) > 0 {
+			// If choco exited cleanly and all reported items succeeded
 			results[i] = pm.BulkPackageResult{
 				ID:        id,
 				Succeeded: true,
 			}
 		} else {
+			err := fmt.Errorf("upgrade status inconclusive")
+			if runErr != nil {
+				err = fmt.Errorf("upgrade did not complete: %w", runErr)
+			}
 			results[i] = pm.BulkPackageResult{
 				ID:        id,
 				Succeeded: false,
-				Error:     fmt.Errorf("upgrade status inconclusive"),
+				Error:     err,
 			}
 		}
 	}
@@ -127,6 +141,9 @@ func (c *ChocoManager) UpgradePackage(ctx context.Context, id string) error {
 func (c *ChocoManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
 	if len(ids) == 0 {
 		return nil, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
 	}
 	for _, id := range ids {
 		if err := c.ValidateID(id); err != nil {
@@ -185,8 +202,14 @@ func (c *ChocoManager) UpgradePackagesDetailed(ctx context.Context, ids []string
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	runErr := runner.Run(ctx, exe, args, c.stdin, io.MultiWriter(stdout, &stdoutBuf), io.MultiWriter(stderr, &stderrBuf))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if runErr != nil && isChocoRebootExitCode(runErr) {
+		runErr = nil
+	}
 
-	if results, ok := ParseChocoUpgradeOutput(stdoutBuf.String(), ids); ok {
+	if results, ok := parseChocoUpgradeOutputWithErr(stdoutBuf.String(), ids, runErr); ok {
 		return results, nil
 	}
 

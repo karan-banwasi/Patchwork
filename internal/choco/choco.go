@@ -130,6 +130,10 @@ func (c *ChocoManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpd
 	}
 
 	if err != nil && len(updates) == 0 {
+		// Chocolatey enhanced exit code 2 means no applicable/unpinned outdated packages.
+		if code, ok := pm.ExtractExitCode(err); ok && code == 2 && stderrStr == "" {
+			return updates, nil
+		}
 		errMsg := fmt.Sprintf("choco outdated failed: %v", err)
 		if stderrStr != "" {
 			errMsg += fmt.Sprintf(" (stderr: %s)", stderrStr)
@@ -188,6 +192,9 @@ func parseChocoOutput(output string) ([]pm.PackageUpdate, error) {
 			if len(fields) >= 4 && strings.EqualFold(fields[3], "true") {
 				continue
 			}
+			if !startsWithDigit(fields[1]) || !startsWithDigit(fields[2]) {
+				continue
+			}
 			if pm.ValidateChocoID(fields[0]) == nil && version.IsUpgrade("choco", fields[1], fields[2]) {
 				updates = append(updates, pm.PackageUpdate{
 					Name:             fields[0],
@@ -202,4 +209,8 @@ func parseChocoOutput(output string) ([]pm.PackageUpdate, error) {
 	}
 
 	return updates, nil
+}
+
+func startsWithDigit(s string) bool {
+	return len(s) > 0 && s[0] >= '0' && s[0] <= '9'
 }

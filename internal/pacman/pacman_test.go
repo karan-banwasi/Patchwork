@@ -127,3 +127,14 @@ func TestPacmanManager_GetAvailableUpdates_RejectsAmbiguousErrorDigits(t *testin
 		})
 	}
 }
+
+func TestParsePacmanCheckupdates_SkipsIgnoredPackages(t *testing.T) {
+	out := "linux 6.8.1.arch1-1 -> 6.8.2.arch1-1 [ignored]\ncurl 8.6.0-1 -> 8.7.1-1\n"
+	updates, err := parsePacmanCheckupdates(out)
+	if err != nil {
+		t.Fatalf("parsePacmanCheckupdates failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "curl" {
+		t.Fatalf("expected [ignored] linux package skipped and only curl returned, got: %+v", updates)
+	}
+}

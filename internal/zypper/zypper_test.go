@@ -132,3 +132,28 @@ func TestZypperManager_GetAvailableUpdates_ExitCode100(t *testing.T) {
 		t.Errorf("expected 1 update for curl, got: %+v", updates)
 	}
 }
+
+func TestZypperManager_NonInteractiveNoRefreshAndExitCode106(t *testing.T) {
+	var seenArgs []string
+	mgr := NewZypperManager()
+	mgr.exePath = "/usr/bin/zypper"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			seenArgs = append([]string(nil), args...)
+			_, _ = stdout.Write([]byte("v | repo | git | 2.43.0-1.1 | 2.44.0-1.1 | x86_64\n"))
+			return errors.New("exit status 106")
+		},
+	}
+
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil {
+		t.Fatalf("expected exit code 106 to succeed with parsed updates, got: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "git" {
+		t.Fatalf("expected git update, got %+v", updates)
+	}
+	joined := strings.Join(seenArgs, " ")
+	if !strings.Contains(joined, "--non-interactive") || !strings.Contains(joined, "--no-refresh") {
+		t.Errorf("expected --non-interactive and --no-refresh flags, got %v", seenArgs)
+	}
+}

@@ -28,7 +28,7 @@ func (z *ZypperManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackag
 	}
 
 	var stdout, stderr bytes.Buffer
-	if err := runner.Run(ctx, exe, []string{"--terse", "packages", "--installed-only"}, nil, &stdout, &stderr); err != nil {
+	if err := runner.Run(ctx, exe, []string{"--non-interactive", "--terse", "packages", "--installed-only"}, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg != "" {
 			return nil, fmt.Errorf("zypper packages failed: %w (%s)", err, errMsg)

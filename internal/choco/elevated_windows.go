@@ -120,7 +120,7 @@ func runElevated(ctx context.Context, exe string, args ...string) error {
 			}
 		}
 		var exitCode uint32
-		if err := windows.GetExitCodeProcess(sei.hProcess, &exitCode); err == nil && exitCode != 0 {
+		if err := windows.GetExitCodeProcess(sei.hProcess, &exitCode); err == nil && exitCode != 0 && exitCode != 3010 && exitCode != 1641 {
 			return fmt.Errorf("elevated choco process exited with code %d", exitCode)
 		}
 	}

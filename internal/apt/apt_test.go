@@ -134,3 +134,28 @@ func TestAptManager_GetAvailableUpdates_Failure(t *testing.T) {
 		t.Errorf("expected error message to contain stderr, got: %v", err)
 	}
 }
+
+func TestAptManager_LocalizedOutputAndHeldPackageFiltering(t *testing.T) {
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if strings.HasSuffix(name, "apt-mark") {
+				_, _ = stdout.Write([]byte("linux-image-generic\n"))
+				return nil
+			}
+			_, _ = stdout.Write([]byte("Listing...\n" +
+				"curl/stable 8.5.0-2 all [aktualisierbar von: 8.4.0-1]\n" +
+				"linux-image-generic/jammy-updates 5.15.0.101 amd64 [aktualisierbar von: 5.15.0.100]\n"))
+			return nil
+		},
+	}
+
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil {
+		t.Fatalf("GetAvailableUpdates failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "curl" {
+		t.Fatalf("expected only curl after filtering held package, got: %+v", updates)
+	}
+}

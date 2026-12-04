@@ -136,7 +136,10 @@ func (w *WingetManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUp
 		return nil, err
 	}
 
-	args := []string{"upgrade", "--accept-source-agreements"}
+	args := []string{"upgrade"}
+	if w.AcceptAgreements {
+		args = append(args, "--accept-source-agreements")
+	}
 	var stdout, stderr bytes.Buffer
 	runner := w.runner
 	if runner == nil {
@@ -264,6 +267,129 @@ type wingetTableRow struct {
 	source    string
 }
 
+type wingetHeaderCols struct {
+	nameIdx      int
+	idIdx        int
+	versionIdx   int
+	availableIdx int
+	sourceIdx    int
+	verEndIdx    int
+	minRowWidth  int
+}
+
+func isWingetHeaderLine(line string, requireAvailable bool) bool {
+	return strings.Contains(line, "Name") &&
+		(strings.Contains(line, "Id") || strings.Contains(line, "ID")) &&
+		strings.Contains(line, "Version") &&
+		(!requireAvailable || strings.Contains(line, "Available"))
+}
+
+func isWingetSeparatorLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	return strings.HasPrefix(trimmed, "---") && strings.Count(trimmed, "-") > 10
+}
+
+func parseWingetHeaderColumns(rawHeader string, requireAvailable bool) (wingetHeaderCols, bool, error) {
+	headerLine := strings.TrimRight(rawHeader, "\r\n ")
+	if lastCR := strings.LastIndex(headerLine, "\r"); lastCR != -1 {
+		headerLine = headerLine[lastCR+1:]
+	}
+	headerRunes := []rune(headerLine)
+
+	cols := wingetHeaderCols{
+		nameIdx:      indexDisplayWidth(headerRunes, "Name"),
+		idIdx:        indexDisplayWidth(headerRunes, "Id"),
+		versionIdx:   indexDisplayWidth(headerRunes, "Version"),
+		availableIdx: indexDisplayWidth(headerRunes, "Available"),
+		sourceIdx:    indexDisplayWidth(headerRunes, "Source"),
+	}
+	if cols.idIdx == -1 {
+		cols.idIdx = indexDisplayWidth(headerRunes, "ID")
+	}
+
+	missingCols := cols.nameIdx == -1 || cols.idIdx == -1 || cols.versionIdx == -1
+	if requireAvailable {
+		missingCols = missingCols || cols.availableIdx == -1 || cols.sourceIdx == -1
+	}
+
+	if missingCols {
+		// Use word boundary offsets for localized headers
+		wordIndices := findWordStartDisplayWidths(headerRunes)
+		if requireAvailable {
+			if len(wordIndices) < 5 {
+				return wingetHeaderCols{}, false, nil
+			}
+			// If a progress spinner character (e.g. "/", "-", "\") precedes the 5 column headers, use the last 5 words
+			offset := 0
+			if len(wordIndices) == 6 && wordIndices[1]-wordIndices[0] <= 3 {
+				offset = 1
+			}
+			cols.nameIdx = wordIndices[offset]
+			cols.idIdx = wordIndices[offset+1]
+			cols.versionIdx = wordIndices[offset+2]
+			cols.availableIdx = wordIndices[offset+3]
+			cols.sourceIdx = wordIndices[offset+4]
+		} else {
+			if len(wordIndices) < 3 {
+				return wingetHeaderCols{}, false, nil
+			}
+			offset := 0
+			if len(wordIndices) >= 4 && wordIndices[1]-wordIndices[0] <= 3 {
+				offset = 1
+			}
+			if len(wordIndices)-offset < 3 {
+				return wingetHeaderCols{}, false, nil
+			}
+			cols.nameIdx = wordIndices[offset]
+			cols.idIdx = wordIndices[offset+1]
+			cols.versionIdx = wordIndices[offset+2]
+			if len(wordIndices)-offset >= 5 {
+				cols.availableIdx = wordIndices[offset+3]
+				cols.sourceIdx = wordIndices[offset+4]
+			} else if len(wordIndices)-offset == 4 {
+				cols.sourceIdx = wordIndices[offset+3]
+			}
+		}
+	}
+
+	// Validate that columns are in the expected order
+	validOrder := cols.nameIdx >= 0 && cols.idIdx > cols.nameIdx && cols.versionIdx > cols.idIdx
+	if requireAvailable {
+		validOrder = validOrder && cols.availableIdx > cols.versionIdx && cols.sourceIdx > cols.availableIdx
+	}
+	if !validOrder {
+		if requireAvailable {
+			return wingetHeaderCols{}, false, fmt.Errorf("winget header columns are in an unexpected order")
+		}
+		return wingetHeaderCols{}, false, fmt.Errorf("winget list header columns are in an unexpected order")
+	}
+
+	// Normalize column indices relative to column 0 where "Name" starts in data rows.
+	if cols.nameIdx > 0 {
+		cols.idIdx -= cols.nameIdx
+		cols.versionIdx -= cols.nameIdx
+		if cols.availableIdx > 0 {
+			cols.availableIdx -= cols.nameIdx
+		}
+		if cols.sourceIdx > 0 {
+			cols.sourceIdx -= cols.nameIdx
+		}
+	}
+
+	cols.verEndIdx = -1
+	if cols.availableIdx > cols.versionIdx {
+		cols.verEndIdx = cols.availableIdx
+	} else if cols.sourceIdx > cols.versionIdx {
+		cols.verEndIdx = cols.sourceIdx
+	}
+
+	cols.minRowWidth = cols.versionIdx
+	if requireAvailable {
+		cols.minRowWidth = cols.availableIdx
+	}
+	return cols, true, nil
+}
+
 func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, error) {
 	var rows []wingetTableRow
 
@@ -273,7 +399,7 @@ func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, e
 
 	headerLineIdx := -1
 	for i, line := range lines {
-		if strings.Contains(line, "Name") && (strings.Contains(line, "Id") || strings.Contains(line, "ID")) && strings.Contains(line, "Version") && (!requireAvailable || strings.Contains(line, "Available")) {
+		if isWingetHeaderLine(line, requireAvailable) {
 			headerLineIdx = i
 			break
 		}
@@ -282,12 +408,9 @@ func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, e
 	// Fallback for localized Winget output: look for the table separator line of dashes
 	if headerLineIdx == -1 {
 		for i, line := range lines {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "---") && strings.Count(trimmed, "-") > 10 {
-				if i > 0 {
-					headerLineIdx = i - 1
-					break
-				}
+			if isWingetSeparatorLine(line) && i > 0 {
+				headerLineIdx = i - 1
+				break
 			}
 		}
 	}
@@ -296,101 +419,12 @@ func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, e
 		return rows, nil
 	}
 
-	headerLine := strings.TrimRight(lines[headerLineIdx], "\r\n ")
-	if lastCR := strings.LastIndex(headerLine, "\r"); lastCR != -1 {
-		headerLine = headerLine[lastCR+1:]
+	cols, ok, err := parseWingetHeaderColumns(lines[headerLineIdx], requireAvailable)
+	if err != nil {
+		return nil, err
 	}
-	headerRunes := []rune(headerLine)
-
-	nameIdx := indexDisplayWidth(headerRunes, "Name")
-	idIdx := indexDisplayWidth(headerRunes, "Id")
-	if idIdx == -1 {
-		idIdx = indexDisplayWidth(headerRunes, "ID")
-	}
-	versionIdx := indexDisplayWidth(headerRunes, "Version")
-	availableIdx := indexDisplayWidth(headerRunes, "Available")
-	sourceIdx := indexDisplayWidth(headerRunes, "Source")
-
-	missingCols := nameIdx == -1 || idIdx == -1 || versionIdx == -1
-	if requireAvailable {
-		missingCols = missingCols || availableIdx == -1 || sourceIdx == -1
-	}
-
-	if missingCols {
-		// Use word boundary offsets for localized headers
-		wordIndices := findWordStartDisplayWidths(headerRunes)
-		if requireAvailable {
-			if len(wordIndices) < 5 {
-				return rows, nil
-			}
-			// If a progress spinner character (e.g. "/", "-", "\") precedes the 5 column headers, use the last 5 words
-			offset := 0
-			if len(wordIndices) == 6 && wordIndices[1]-wordIndices[0] <= 3 {
-				offset = 1
-			}
-			nameIdx = wordIndices[offset]
-			idIdx = wordIndices[offset+1]
-			versionIdx = wordIndices[offset+2]
-			availableIdx = wordIndices[offset+3]
-			sourceIdx = wordIndices[offset+4]
-		} else {
-			if len(wordIndices) < 3 {
-				return rows, nil
-			}
-			offset := 0
-			if len(wordIndices) >= 4 && wordIndices[1]-wordIndices[0] <= 3 {
-				offset = 1
-			}
-			if len(wordIndices)-offset < 3 {
-				return rows, nil
-			}
-			nameIdx = wordIndices[offset]
-			idIdx = wordIndices[offset+1]
-			versionIdx = wordIndices[offset+2]
-			if len(wordIndices)-offset >= 5 {
-				availableIdx = wordIndices[offset+3]
-				sourceIdx = wordIndices[offset+4]
-			} else if len(wordIndices)-offset == 4 {
-				sourceIdx = wordIndices[offset+3]
-			}
-		}
-	}
-
-	// Validate that columns are in the expected order
-	validOrder := nameIdx >= 0 && idIdx > nameIdx && versionIdx > idIdx
-	if requireAvailable {
-		validOrder = validOrder && availableIdx > versionIdx && sourceIdx > availableIdx
-	}
-	if !validOrder {
-		if requireAvailable {
-			return nil, fmt.Errorf("winget header columns are in an unexpected order")
-		}
-		return nil, fmt.Errorf("winget list header columns are in an unexpected order")
-	}
-
-	// Winget sometimes outputs its progress spinner or characters on the same line as the headers.
-	// Normalize column indices relative to column 0 where "Name" starts in data rows.
-	if nameIdx > 0 {
-		idIdx -= nameIdx
-		versionIdx -= nameIdx
-		if availableIdx > 0 {
-			availableIdx -= nameIdx
-		}
-		if sourceIdx > 0 {
-			sourceIdx -= nameIdx
-		}
-	}
-
-	verEndIdx := -1
-	if availableIdx > versionIdx {
-		verEndIdx = availableIdx
-	} else if sourceIdx > versionIdx {
-		verEndIdx = sourceIdx
-	}
-
-	minRowWidth := versionIdx
-	if requireAvailable {
-		minRowWidth = availableIdx
+	if !ok {
+		return rows, nil
 	}
 
 	// The row after headers should be a line of dashes, so we start at +2
@@ -406,26 +440,38 @@ func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, e
 			continue
 		}
 
+		// Recompute column offsets when encountering a subsequent table header (e.g., explicit-targeting section).
+		hasNextSeparator := i+1 < len(lines) && isWingetSeparatorLine(lines[i+1])
+		if isWingetHeaderLine(line, requireAvailable) || hasNextSeparator {
+			if nextCols, ok, _ := parseWingetHeaderColumns(line, requireAvailable); ok {
+				cols = nextCols
+				if hasNextSeparator {
+					i++
+				}
+				continue
+			}
+		}
+
 		runes := []rune(line)
 		totalWidth := 0
 		for _, r := range runes {
 			totalWidth += runeDisplayWidth(r)
 		}
-		if totalWidth < minRowWidth {
+		if totalWidth < cols.minRowWidth {
 			continue
 		}
 
-		name := strings.TrimSpace(sliceByDisplayWidth(runes, 0, idIdx))
-		id := strings.TrimSpace(sliceByDisplayWidth(runes, idIdx, versionIdx))
-		ver := strings.TrimSpace(sliceByDisplayWidth(runes, versionIdx, verEndIdx))
+		name := strings.TrimSpace(sliceByDisplayWidth(runes, 0, cols.idIdx))
+		id := strings.TrimSpace(sliceByDisplayWidth(runes, cols.idIdx, cols.versionIdx))
+		ver := strings.TrimSpace(sliceByDisplayWidth(runes, cols.versionIdx, cols.verEndIdx))
 
 		var avail, src string
 		if requireAvailable {
-			if totalWidth > sourceIdx {
-				avail = strings.TrimSpace(sliceByDisplayWidth(runes, availableIdx, sourceIdx))
-				src = strings.TrimSpace(sliceByDisplayWidth(runes, sourceIdx, -1))
+			if totalWidth > cols.sourceIdx {
+				avail = strings.TrimSpace(sliceByDisplayWidth(runes, cols.availableIdx, cols.sourceIdx))
+				src = strings.TrimSpace(sliceByDisplayWidth(runes, cols.sourceIdx, -1))
 			} else {
-				avail = strings.TrimSpace(sliceByDisplayWidth(runes, availableIdx, -1))
+				avail = strings.TrimSpace(sliceByDisplayWidth(runes, cols.availableIdx, -1))
 			}
 		}
 
@@ -433,6 +479,17 @@ func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, e
 			strings.EqualFold(id, "ID")
 		if name == "" || id == "" || strings.HasPrefix(name, "-") || strings.Contains(id, " ") || isRepeatHeader {
 			continue
+		}
+		if strings.ContainsRune(id, '\u2026') {
+			continue
+		}
+		if strings.ContainsRune(ver, '\u2026') || strings.ContainsRune(avail, '\u2026') {
+			if requireAvailable {
+				continue
+			}
+			if strings.ContainsRune(ver, '\u2026') {
+				ver = ""
+			}
 		}
 		if pm.ValidateWingetID(id) != nil {
 			continue

@@ -97,3 +97,14 @@ func TestMasManager_GetAvailableUpdates_Error(t *testing.T) {
 		t.Errorf("expected error to contain stderr, got: %v", err)
 	}
 }
+
+func TestParseMasOutdated_AppNamesWithParentheses(t *testing.T) {
+	out := "123456 GoodNotes (Legacy) (5.9.1 -> 6.0.0)\n"
+	updates, err := parseMasOutdated(out)
+	if err != nil {
+		t.Fatalf("parseMasOutdated failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Name != "GoodNotes (Legacy)" || updates[0].Version != "5.9.1" || updates[0].AvailableVersion != "6.0.0" {
+		t.Fatalf("unexpected parse result: %+v", updates)
+	}
+}

@@ -148,12 +148,17 @@ func (s *SnapManager) UpgradePackages(ctx context.Context, ids []string) error {
 	return nil
 }
 
-func (s *SnapManager) queryInstalledSnaps(ctx context.Context, exe string, runner pm.Runner) map[string]string {
+type snapInstalledInfo struct {
+	version string
+	rev     string
+}
+
+func (s *SnapManager) queryInstalledSnaps(ctx context.Context, exe string, runner pm.Runner) map[string]snapInstalledInfo {
 	var stdout, stderr bytes.Buffer
 	if err := runner.Run(ctx, exe, []string{"list"}, nil, &stdout, &stderr); err != nil {
 		return nil
 	}
-	installed := make(map[string]string)
+	installed := make(map[string]snapInstalledInfo)
 	lines := strings.Split(stdout.String(), "\n")
 	for i, line := range lines {
 		if i == 0 {
@@ -161,7 +166,11 @@ func (s *SnapManager) queryInstalledSnaps(ctx context.Context, exe string, runne
 		}
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) >= 2 {
-			installed[fields[0]] = fields[1]
+			info := snapInstalledInfo{version: fields[1]}
+			if len(fields) >= 3 {
+				info.rev = fields[2]
+			}
+			installed[fields[0]] = info
 		}
 	}
 	return installed
@@ -190,7 +199,7 @@ func (s *SnapManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpda
 	return parseSnapRefreshList(stdout.String(), installedMap)
 }
 
-func parseSnapRefreshList(output string, installedMap map[string]string) ([]pm.PackageUpdate, error) {
+func parseSnapRefreshList(output string, installedMap map[string]snapInstalledInfo) ([]pm.PackageUpdate, error) {
 	var updates []pm.PackageUpdate
 	lines := strings.Split(output, "\n")
 	for _, rawLine := range lines {
@@ -206,24 +215,37 @@ func parseSnapRefreshList(output string, installedMap map[string]string) ([]pm.P
 
 		id := fields[0]
 		availVer := fields[1]
+		availRev := ""
+		if len(fields) >= 3 {
+			availRev = fields[2]
+		}
 
 		if pm.ValidateSnapID(id) != nil {
 			continue
 		}
 
 		curVer := "unknown"
+		curRev := ""
 		if installedMap != nil {
-			if v, ok := installedMap[id]; ok {
-				curVer = v
+			if info, ok := installedMap[id]; ok {
+				curVer = info.version
+				curRev = info.rev
 			}
 		}
 
-		if curVer == "unknown" || version.IsUpgrade("snap", curVer, availVer) {
+		cmpCur := curVer
+		cmpAvail := availVer
+		if curVer != "unknown" && curVer == availVer && curRev != "" && availRev != "" && curRev != availRev {
+			cmpCur = fmt.Sprintf("%s-rev.%s", curVer, curRev)
+			cmpAvail = fmt.Sprintf("%s-rev.%s", availVer, availRev)
+		}
+
+		if cmpCur == "unknown" || version.IsUpgrade("snap", cmpCur, cmpAvail) {
 			updates = append(updates, pm.PackageUpdate{
 				Name:             id,
 				Id:               id,
-				Version:          curVer,
-				AvailableVersion: availVer,
+				Version:          cmpCur,
+				AvailableVersion: cmpAvail,
 				Source:           "snapcraft",
 				ManagerName:      "snap",
 			})

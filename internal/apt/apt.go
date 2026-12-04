@@ -195,6 +195,48 @@ func (a *AptManager) UpgradePackages(ctx context.Context, ids []string) error {
 	return nil
 }
 
+func resolveAptListExe(exe string, runner pm.Runner) (string, error) {
+	if !strings.HasSuffix(exe, "apt-get") {
+		return exe, nil
+	}
+	if p, err := exec.LookPath("apt"); err == nil {
+		return p, nil
+	}
+	if info, err := os.Stat("/usr/bin/apt"); err == nil && !info.IsDir() {
+		return "/usr/bin/apt", nil
+	}
+	if pm.IsExecRunner(runner) {
+		return "", fmt.Errorf("apt command is required to list packages (apt-get does not support 'list')")
+	}
+	return "apt", nil
+}
+
+func queryHeldAptPackages(ctx context.Context, runner pm.Runner) map[string]bool {
+	aptMarkExe := "apt-mark"
+	if pm.IsExecRunner(runner) {
+		p, err := exec.LookPath("apt-mark")
+		if err != nil {
+			return nil
+		}
+		aptMarkExe = p
+	}
+	var stdout, stderr bytes.Buffer
+	if err := runner.Run(ctx, aptMarkExe, []string{"showhold"}, nil, &stdout, &stderr); err != nil {
+		return nil
+	}
+	held := make(map[string]bool)
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		pkg := strings.TrimSpace(line)
+		if pkg != "" {
+			held[strings.ToLower(pkg)] = true
+		}
+	}
+	if len(held) == 0 {
+		return nil
+	}
+	return held
+}
+
 func (a *AptManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
 	exe, err := a.Path()
 	if err != nil {
@@ -205,12 +247,10 @@ func (a *AptManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 		runner = pm.ExecRunner{}
 	}
 
-	// Use "apt" for list --upgradable
-	listExe := exe
-	if strings.HasSuffix(listExe, "apt-get") {
-		if p, err := exec.LookPath("apt"); err == nil {
-			listExe = p
-		}
+	// Use "apt" for list --upgradable (apt-get does not support "list")
+	listExe, err := resolveAptListExe(exe, runner)
+	if err != nil {
+		return nil, err
 	}
 
 	var stdout, stderr bytes.Buffer
@@ -222,10 +262,24 @@ func (a *AptManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 		return nil, fmt.Errorf("apt list failed: %w", err)
 	}
 
-	return parseAptList(stdout.String())
+	updates, err := parseAptList(stdout.String())
+	if err != nil || len(updates) == 0 {
+		return updates, err
+	}
+
+	if held := queryHeldAptPackages(ctx, runner); len(held) > 0 {
+		filtered := make([]pm.PackageUpdate, 0, len(updates))
+		for _, u := range updates {
+			if !held[strings.ToLower(u.Id)] {
+				filtered = append(filtered, u)
+			}
+		}
+		return filtered, nil
+	}
+	return updates, nil
 }
 
-var aptLineRegex = regexp.MustCompile(`^([a-z0-9][a-z0-9+\-.:]*)\/[^\s]+\s+([^\s]+)\s+([^\s]+)\s+\[upgradable from:\s+([^\s\]]+)\]`)
+var aptLineRegex = regexp.MustCompile(`^([a-z0-9][a-z0-9+\-.:]*)\/[^\s]+\s+([^\s]+)\s+([^\s]+)\s+\[[^:\]]+:\s+([^\s\]]+)\]`)
 
 func parseAptList(output string) ([]pm.PackageUpdate, error) {
 	var updates []pm.PackageUpdate

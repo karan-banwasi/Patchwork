@@ -134,7 +134,7 @@ func TestParseScoopOutput_UTF8HeaderPrefix(t *testing.T) {
 	// Multi-byte rune before header columns ensures rune-based offset matching works properly
 	sampleOutput := "• Name      Installed Version Latest Version Info\n" +
 		"  ----      ----------------- -------------- ----\n" +
-		"  ripgrep   13.0.0            14.1.0         Held package\n"
+		"  ripgrep   13.0.0            14.1.0         Outdated\n"
 
 	updates, err := parseScoopOutput(sampleOutput)
 	if err != nil {
@@ -145,5 +145,23 @@ func TestParseScoopOutput_UTF8HeaderPrefix(t *testing.T) {
 	}
 	if updates[0].Name != "ripgrep" || updates[0].Version != "13.0.0" || updates[0].AvailableVersion != "14.1.0" {
 		t.Errorf("unexpected package parse with UTF-8 prefix: %+v", updates[0])
+	}
+}
+
+func TestParseScoopOutput_FiltersHeldRemovedFailedAndBlankLatest(t *testing.T) {
+	sampleOutput := "Name      Installed Version Latest Version Info\n" +
+		"----      ----------------- -------------- ----\n" +
+		"heldpkg   1.0.0             2.0.0          Held package\n" +
+		"gonepkg   1.0.0                            Manifest removed\n" +
+		"badpkg    1.0.0                            Install failed\n" +
+		"deppkg    1.0.0             2.0.0          Deprecated\n" +
+		"goodpkg   1.0.0             1.1.0\n"
+
+	updates, err := parseScoopOutput(sampleOutput)
+	if err != nil {
+		t.Fatalf("parseScoopOutput failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "goodpkg" {
+		t.Fatalf("expected only goodpkg, got: %+v", updates)
 	}
 }

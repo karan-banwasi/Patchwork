@@ -142,7 +142,7 @@ func (z *ZypperManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Wr
 		runner = pm.ExecRunner{}
 	}
 	fmt.Fprintln(out, "--- Cleaning up zypper cache ---")
-	runExe, runArgs := pm.WrapSudo(exe, []string{"clean", "--all"})
+	runExe, runArgs := pm.WrapSudo(exe, []string{"--non-interactive", "clean", "--all"})
 	return runner.Run(ctx, runExe, runArgs, z.stdin, out, errOut)
 }
 
@@ -195,10 +195,10 @@ func (z *ZypperManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUp
 	}
 
 	var stdout, stderr bytes.Buffer
-	err = runner.Run(ctx, exe, []string{"--terse", "list-updates"}, nil, &stdout, &stderr)
+	err = runner.Run(ctx, exe, []string{"--non-interactive", "--no-refresh", "--terse", "list-updates"}, nil, &stdout, &stderr)
 	if err != nil {
-		// zypper returns 0 (no updates), 100 (updates available), 101 (updates available, restart suggested)
-		if code, ok := pm.ExtractExitCode(err); !ok || (code != 100 && code != 101) {
+		// zypper returns 0 (no updates), 100 (updates available), 101 (updates available, restart suggested), 106 (some repos skipped)
+		if code, ok := pm.ExtractExitCode(err); !ok || (code != 100 && code != 101 && code != 106) {
 			errMsg := strings.TrimSpace(stderr.String())
 			if errMsg != "" {
 				return nil, fmt.Errorf("zypper list-updates failed: %w (%s)", err, errMsg)

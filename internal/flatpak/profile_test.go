@@ -75,3 +75,16 @@ func TestFlatpak_InstallPackage(t *testing.T) {
 		t.Error("expected error for flag injection in version")
 	}
 }
+
+func TestFlatpak_ListInstalledPreservesEmptyVersionTrailingTab(t *testing.T) {
+	pkgs := parseFlatpakInstalled("org.gnome.Runtime\tGNOME Runtime\t\norg.mozilla.firefox Mozilla Firefox 120.0\n")
+	if len(pkgs) != 2 {
+		t.Fatalf("expected 2 entries, got %d: %+v", len(pkgs), pkgs)
+	}
+	if pkgs[0].ID != "org.gnome.Runtime" || pkgs[0].Name != "GNOME Runtime" || pkgs[0].Version != "" {
+		t.Errorf("expected empty version preserved cleanly, got %+v", pkgs[0])
+	}
+	if pkgs[1].ID != "org.mozilla.firefox" || pkgs[1].Name != "Mozilla Firefox" || pkgs[1].Version != "120.0" {
+		t.Errorf("expected multi-word name and version parsed cleanly, got %+v", pkgs[1])
+	}
+}

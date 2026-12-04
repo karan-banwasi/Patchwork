@@ -155,3 +155,36 @@ git.x86_64 2.40.1-1.fc38 updates
 		t.Errorf("expected installed version 7.82.0-14.fc38, got %s", updates[0].Version)
 	}
 }
+
+func TestDnf_WrappedLinesObsoletingStopAndRPMEpochs(t *testing.T) {
+	out := `python3-very-long-package-name.noarch
+                         3.12.2-2.fc40      updates
+curl.x86_64              8.6.0-7.fc40       updates
+Obsoleting Packages
+    old-pkg.x86_64       1.0-1.fc40         @updates
+`
+	updates, err := parseDnfCheckUpdate(out, map[string]string{
+		"python3-very-long-package-name": "3.12.1-1.fc40",
+		"curl":                           "8.6.0-6.fc40",
+	})
+	if err != nil {
+		t.Fatalf("parseDnfCheckUpdate failed: %v", err)
+	}
+	if len(updates) != 2 {
+		t.Fatalf("expected 2 updates (wrapped line + curl, stopping before Obsoleting), got %+v", updates)
+	}
+	if updates[0].Id != "curl" || updates[1].Id != "python3-very-long-package-name" {
+		t.Errorf("unexpected updates: %+v", updates)
+	}
+
+	rpms := parseInstalledRPMOutput("vim-enhanced 2:9.1.0-1.fc40\nkernel 0:6.8.1-1.fc40\nkernel 0:6.8.5-1.fc40\ncurl (none):8.6.0-6.fc40\n")
+	if rpms["vim-enhanced"] != "2:9.1.0-1.fc40" {
+		t.Errorf("expected epoch preserved for vim-enhanced, got %q", rpms["vim-enhanced"])
+	}
+	if rpms["kernel"] != "0:6.8.5-1.fc40" {
+		t.Errorf("expected highest kernel version kept, got %q", rpms["kernel"])
+	}
+	if rpms["curl"] != "8.6.0-6.fc40" {
+		t.Errorf("expected (none): stripped for curl, got %q", rpms["curl"])
+	}
+}
