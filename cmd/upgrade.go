@@ -186,7 +186,16 @@ func newUpgradeCmd() *cobra.Command {
 						return err
 					}
 					var pkgs []pm.PackageUpdate
+					seenArgs := make(map[string]bool, len(args))
 					for _, packageId := range args {
+						if err := mgr.ValidateID(packageId); err != nil {
+							return err
+						}
+						key := strings.ToLower(packageId)
+						if seenArgs[key] {
+							continue
+						}
+						seenArgs[key] = true
 						pkgs = append(pkgs, pm.PackageUpdate{Name: packageId, Id: packageId, ManagerName: mgr.Name()})
 					}
 					allowed, pinSkipped, policySkipped, err := filterUpgradeCandidates(pkgs, ignorePins, opts.exclude, opts.level, errOut)
@@ -201,7 +210,11 @@ func newUpgradeCmd() *cobra.Command {
 							upgrade.NewSummary(skipped).Render(out)
 						}
 						if len(pinSkipped) > 0 && len(policySkipped) == 0 {
-							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(args, ", "))
+							var pinIDs []string
+							for _, r := range pinSkipped {
+								pinIDs = append(pinIDs, r.Package.Id)
+							}
+							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(pinIDs, ", "))
 						}
 						return nil
 					}
@@ -220,11 +233,22 @@ func newUpgradeCmd() *cobra.Command {
 
 					var matched []pm.PackageUpdate
 					var notFound []string
+					matchedKeys := make(map[string]bool)
+					seenArgs := make(map[string]bool, len(args))
 					for _, packageId := range args {
+						argKey := strings.ToLower(packageId)
+						if seenArgs[argKey] {
+							continue
+						}
+						seenArgs[argKey] = true
 						found := false
 						for _, u := range updates {
 							if strings.EqualFold(u.Id, packageId) || strings.EqualFold(u.Name, packageId) {
-								matched = append(matched, u)
+								pkgKey := strings.ToLower(u.ManagerName + ":" + u.Id)
+								if !matchedKeys[pkgKey] {
+									matchedKeys[pkgKey] = true
+									matched = append(matched, u)
+								}
 								found = true
 								break
 							}
@@ -259,7 +283,11 @@ func newUpgradeCmd() *cobra.Command {
 							upgrade.NewSummary(allSkipped).Render(out)
 						}
 						if len(pinnedSkipped) > 0 && len(policySkipped) == 0 {
-							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(args, ", "))
+							var pinIDs []string
+							for _, r := range pinnedSkipped {
+								pinIDs = append(pinIDs, r.Package.Id)
+							}
+							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(pinIDs, ", "))
 						}
 						return nil
 					}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
 
 func TestDoctorCmd(t *testing.T) {
@@ -164,5 +165,37 @@ func TestGetDefaultRegistry(t *testing.T) {
 				t.Errorf("expected unix registry NOT to contain %s", excluded)
 			}
 		}
+	}
+}
+
+func TestCompletion_FiltersDisabledAndManagerFlag(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	cachePath := filepath.Join(tmpDir, "cache.json")
+	t.Setenv("PATCHWORK_CONFIG", cfgPath)
+	t.Setenv("PATCHWORK_CACHE", cachePath)
+
+	_ = os.WriteFile(cfgPath, []byte(`{"disabled_managers":["cargo"]}`), 0600)
+	_ = config.SaveUpdateCache([]pm.PackageUpdate{
+		{Id: "typescript", Name: "TypeScript", Version: "5.3", AvailableVersion: "5.4", ManagerName: "npm"},
+		{Id: "Git.Git", Name: "Git", Version: "2.40", AvailableVersion: "2.41", ManagerName: "winget"},
+	})
+
+	mgrs, _ := completeManagerNames(nil, nil, "")
+	for _, m := range mgrs {
+		if m == "cargo" {
+			t.Errorf("expected disabled cargo to be excluded from manager completions, got %v", mgrs)
+		}
+	}
+
+	root := NewRootCmd()
+	upCmd, _, err := root.Find([]string{"upgrade"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = upCmd.Flags().Set("manager", "npm")
+	comps, _ := completeAvailablePackageIDs(upCmd, nil, "")
+	if len(comps) != 1 || !strings.HasPrefix(comps[0], "typescript\t") {
+		t.Errorf("expected only npm package completion when -m npm set, got %v", comps)
 	}
 }

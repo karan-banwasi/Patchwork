@@ -55,11 +55,9 @@ func globMatchFold(pattern, target string) bool {
 	tLower := strings.ToLower(target)
 
 	if strings.ContainsAny(pLower, "[]") {
-		tMatch := tLower
-		if !strings.Contains(pLower, "/") && strings.Contains(tMatch, "/") {
-			tMatch = strings.ReplaceAll(tMatch, "/", "\x01")
-		}
-		matched, err := path.Match(pLower, tMatch)
+		pMatch := strings.ReplaceAll(pLower, "/", "\x01")
+		tMatch := strings.ReplaceAll(tLower, "/", "\x01")
+		matched, err := path.Match(pMatch, tMatch)
 		if err == nil {
 			return matched
 		}
@@ -114,7 +112,7 @@ func FilterPolicies(pkgs []pm.PackageUpdate, excludePatterns []string, maxLevel 
 		}
 
 		if parsedMax != "" && parsedMax != version.LevelMajor {
-			if pkg.Version != "" || pkg.AvailableVersion != "" {
+			if pkg.Version != "" && pkg.AvailableVersion != "" {
 				actual := version.DiffLevel(pkg.ManagerName, pkg.Version, pkg.AvailableVersion)
 				if !version.AllowsLevel(parsedMax, actual) {
 					skipped = append(skipped, Result{
@@ -123,6 +121,12 @@ func FilterPolicies(pkgs []pm.PackageUpdate, excludePatterns []string, maxLevel 
 					})
 					continue
 				}
+			} else {
+				skipped = append(skipped, Result{
+					Package: pkg,
+					Status:  StatusSkippedLevel,
+				})
+				continue
 			}
 		}
 

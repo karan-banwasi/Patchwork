@@ -44,7 +44,14 @@ func newHistoryCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
 
+			if opts.limit < 0 {
+				return fmt.Errorf("invalid limit %d: must be >= 0", opts.limit)
+			}
+
 			if opts.clear {
+				if opts.manager != "" || cmd.Flags().Changed("limit") {
+					return fmt.Errorf("cannot combine --clear with --manager or --limit")
+				}
 				if err := history.Clear(); err != nil {
 					return err
 				}
@@ -186,6 +193,9 @@ func renderHistoryEntries(out io.Writer, entries []history.Entry) {
 				durStr = (time.Duration(item.DurationMs) * time.Millisecond).Round(100 * time.Millisecond).String()
 			}
 			fmt.Fprintf(out, rowFmt, item.ID, item.Manager, verStrings[i], item.Status, durStr)
+			if errMsg := strings.TrimSpace(item.Error); errMsg != "" {
+				fmt.Fprintf(out, "    Error: %s\n", errMsg)
+			}
 		}
 	}
 }

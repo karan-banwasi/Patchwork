@@ -180,6 +180,9 @@ func parseNpmOutdatedJSON(output string) ([]pm.PackageUpdate, error) {
 		if avail == "" {
 			avail = entry.Wanted
 		}
+		if isNpmNonRegistryVersion(entry.Current) || isNpmNonRegistryVersion(avail) {
+			continue
+		}
 		if entry.Current != "" && avail != "" && version.IsUpgrade("npm", entry.Current, avail) {
 			updates = append(updates, pm.PackageUpdate{
 				Name:             pkgName,
@@ -196,6 +199,18 @@ func parseNpmOutdatedJSON(output string) ([]pm.PackageUpdate, error) {
 		return strings.ToLower(updates[i].Name) < strings.ToLower(updates[j].Name)
 	})
 	return updates, nil
+}
+
+func isNpmNonRegistryVersion(v string) bool {
+	lower := strings.ToLower(strings.TrimSpace(v))
+	if lower == "" {
+		return false
+	}
+	switch lower {
+	case "linked", "missing", "git", "exotic":
+		return true
+	}
+	return strings.HasPrefix(lower, "file:") || strings.HasPrefix(lower, "git+")
 }
 
 func (n *NpmManager) UpgradePackage(ctx context.Context, id string) error {

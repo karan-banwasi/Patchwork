@@ -108,6 +108,9 @@ func Append(entry Entry) error {
 	if _, err := f.Write(line); err != nil {
 		return fmt.Errorf("write history entry: %w", err)
 	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync history file: %w", err)
+	}
 	return nil
 }
 
@@ -187,6 +190,9 @@ func FindLatestForPackage(manager, id string) (*Item, *Entry, error) {
 		return nil, nil, err
 	}
 
+	var fallbackItem *Item
+	var fallbackEntry *Entry
+
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
 		if strings.EqualFold(entry.Mode, "rollback") {
@@ -209,12 +215,21 @@ func FindLatestForPackage(manager, id string) (*Item, *Entry, error) {
 				if matched {
 					itemCopy := item
 					entryCopy := entry
-					return &itemCopy, &entryCopy, nil
+					if strings.TrimSpace(item.FromVersion) != "" {
+						return &itemCopy, &entryCopy, nil
+					}
+					if fallbackItem == nil {
+						fallbackItem = &itemCopy
+						fallbackEntry = &entryCopy
+					}
 				}
 			}
 		}
 	}
 
+	if fallbackItem != nil {
+		return fallbackItem, fallbackEntry, nil
+	}
 	return nil, nil, nil
 }
 

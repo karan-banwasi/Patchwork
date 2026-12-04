@@ -148,7 +148,7 @@ func TestHistoryCmd_ListFilterJsonAndClear(t *testing.T) {
 		Failed:    1,
 	})
 
-	// Table output with --limit 1 (newest first -> run-2)
+	// Table output with --limit 1 (newest first -> run-2, including item.Error)
 	stdout.Reset()
 	listCmd := NewRootCmd()
 	listCmd.SetOut(&stdout)
@@ -161,6 +161,21 @@ func TestHistoryCmd_ListFilterJsonAndClear(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "2.44.0 -> 2.45.0") {
 		t.Errorf("expected version transition in output, got:\n%s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Error: boom") {
+		t.Errorf("expected failed item error detail in output, got:\n%s", stdout.String())
+	}
+
+	// Reject negative limit and --clear combined with -m / -n
+	negCmd := NewRootCmd()
+	negCmd.SetArgs([]string{"history", "-n", "-1"})
+	if err := negCmd.Execute(); err == nil {
+		t.Errorf("expected error for negative --limit")
+	}
+	clearConflict := NewRootCmd()
+	clearConflict.SetArgs([]string{"history", "--clear", "-m", "npm"})
+	if err := clearConflict.Execute(); err == nil {
+		t.Errorf("expected error for --clear with -m")
 	}
 
 	// JSON output filtered by manager alias (-m chocolatey)

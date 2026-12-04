@@ -42,6 +42,7 @@ func TestMatchExclude(t *testing.T) {
 		{"question mark glob", pm.PackageUpdate{Id: "git2", ManagerName: "brew"}, []string{"git?"}, "git?", true},
 		{"question mark no match", pm.PackageUpdate{Id: "git", ManagerName: "brew"}, []string{"git?"}, "", false},
 		{"character class glob", pm.PackageUpdate{Id: "python3", ManagerName: "brew"}, []string{"python[23]"}, "python[23]", true},
+		{"scoped slash with char class and wildcard", pkgNpm, []string{"npm:*@[a-z]*/node"}, "npm:*@[a-z]*/node", true},
 		{"non matching manager scope", pkgWinget, []string{"scoop:Microsoft.*"}, "", false},
 	}
 
@@ -90,6 +91,15 @@ func TestFilterPolicies(t *testing.T) {
 	// Invalid level
 	if _, _, err := FilterPolicies(pkgs, nil, "bad-level"); err == nil {
 		t.Errorf("expected error for invalid level")
+	}
+
+	// Empty versions fail closed under patch/minor level ceiling
+	unknownAllowed, unknownSkipped, err := FilterPolicies([]pm.PackageUpdate{{Id: "unknown-ver", ManagerName: "npm"}}, nil, "patch")
+	if err != nil {
+		t.Fatalf("unexpected error for unknown versions: %v", err)
+	}
+	if len(unknownAllowed) != 0 || len(unknownSkipped) != 1 || unknownSkipped[0].Status != StatusSkippedLevel {
+		t.Errorf("expected empty-version package to be skipped under --level patch, got allowed=%+v skipped=%+v", unknownAllowed, unknownSkipped)
 	}
 }
 

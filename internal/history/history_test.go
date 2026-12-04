@@ -212,4 +212,21 @@ func TestFindLatestForPackageAndFindEntry(t *testing.T) {
 	if notFound != nil {
 		t.Errorf("expected nil for nonexistent run, got %+v", notFound)
 	}
+
+	// Empty FromVersion run should not shadow an earlier run with a recorded FromVersion
+	_ = Append(Entry{
+		RunID:     "run-empty-ver",
+		Timestamp: time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC),
+		Items: []Item{
+			{Name: "Git", ID: "Git.Git", Manager: "winget", FromVersion: "", ToVersion: "", Status: "Succeeded"},
+		},
+		Succeeded: 1,
+	})
+	latestItem, latestEntry, err := FindLatestForPackage("winget", "Git.Git")
+	if err != nil {
+		t.Fatalf("FindLatestForPackage after empty version run failed: %v", err)
+	}
+	if latestEntry == nil || latestEntry.RunID != "run-mid" || latestItem.FromVersion != "2.44.0" {
+		t.Errorf("expected run-mid (FromVersion 2.44.0) not shadowed by empty version run, got entry=%+v item=%+v", latestEntry, latestItem)
+	}
 }

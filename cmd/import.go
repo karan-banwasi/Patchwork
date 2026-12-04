@@ -152,6 +152,9 @@ func newImportCmd() *cobra.Command {
 			if opts.skipExisting {
 				checkedMgrs := make(map[string]bool)
 				for _, pkg := range packages {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
 					mgr, exists := registry.GetManager(pkg.Manager)
 					if !exists {
 						continue
@@ -196,7 +199,7 @@ func newImportCmd() *cobra.Command {
 						return fmt.Errorf("failed to load configuration to restore pins: %w", err)
 					}
 					for _, pin := range pins {
-						if cfg.AddPinEntry(pin) {
+						if !hasExactPinEntry(cfg, pin) && cfg.AddPinEntry(pin) {
 							pinsRestored++
 						}
 					}
@@ -217,16 +220,30 @@ func newImportCmd() *cobra.Command {
 			)
 
 			for _, pkg := range packages {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				mgr, exists := registry.GetManager(pkg.Manager)
 				if !exists {
-					failedCount++
-					results = append(results, importResultItem{
-						Manager: pkg.Manager,
-						ID:      pkg.ID,
-						Version: pkg.Version,
-						Status:  "failed",
-						Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
-					})
+					if opts.dryRun {
+						skippedCount++
+						results = append(results, importResultItem{
+							Manager: pkg.Manager,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "skipped",
+							Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
+						})
+					} else {
+						failedCount++
+						results = append(results, importResultItem{
+							Manager: pkg.Manager,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "failed",
+							Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
+						})
+					}
 					continue
 				}
 
@@ -243,14 +260,25 @@ func newImportCmd() *cobra.Command {
 					continue
 				}
 				if !mgr.IsAvailable(ctx) {
-					failedCount++
-					results = append(results, importResultItem{
-						Manager: canonName,
-						ID:      pkg.ID,
-						Version: pkg.Version,
-						Status:  "failed",
-						Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
-					})
+					if opts.dryRun {
+						skippedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "skipped",
+							Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
+						})
+					} else {
+						failedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "failed",
+							Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
+						})
+					}
 					continue
 				}
 
@@ -419,4 +447,28 @@ func renderImportSummary(out io.Writer, results []importResultItem, pinsRestored
 		fmt.Fprintf(out, "\nTotal: %d | Installed: %d | Skipped: %d | Failed: %d | Pins restored: %d\n",
 			len(results), installed, skipped, failed, pinsRestored)
 	}
+}
+
+func hasExactPinEntry(cfg *config.Config, target config.PinEntry) bool {
+	if cfg == nil {
+		return false
+	}
+	targetMgr := strings.ToLower(strings.TrimSpace(target.Manager))
+	targetID := strings.TrimSpace(target.ID)
+	for _, p := range cfg.Pins {
+		if !strings.EqualFold(strings.TrimSpace(p.Manager), targetMgr) || !strings.EqualFold(strings.TrimSpace(p.ID), targetID) {
+			continue
+		}
+		if p.Version != target.Version || p.Reason != target.Reason {
+			continue
+		}
+		if (p.ExpiresAt == nil) != (target.ExpiresAt == nil) {
+			continue
+		}
+		if p.ExpiresAt != nil && !p.ExpiresAt.Equal(*target.ExpiresAt) {
+			continue
+		}
+		return true
+	}
+	return false
 }

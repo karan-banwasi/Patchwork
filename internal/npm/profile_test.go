@@ -61,7 +61,7 @@ func TestNpm_InstallPackage(t *testing.T) {
 	if err := mgr.InstallPackage(context.Background(), "typescript", "5.4.5"); err != nil {
 		t.Fatalf("InstallPackage failed: %v", err)
 	}
-	if strings.Join(mock.ranArgs, " ") != "install -g typescript@5.4.5" {
+	if strings.Join(mock.ranArgs, " ") != "install -g -- typescript@5.4.5" {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
 	}
 
@@ -70,5 +70,15 @@ func TestNpm_InstallPackage(t *testing.T) {
 	}
 	if err := mgr.InstallPackage(context.Background(), "typescript", "--force"); err == nil {
 		t.Error("expected error for flag injection in version")
+	}
+
+	// JSON error payload returns error rather than silent empty list
+	mgrErr := NewNpmManager()
+	mgrErr.runner = &mockProfileRunner{
+		stdout: `{"error":{"code":"ENOTFOUND","summary":"registry unreachable"}}`,
+		err:    errors.New("exit 1"),
+	}
+	if _, err := mgrErr.ListInstalled(context.Background()); err == nil {
+		t.Errorf("expected error when npm list returns JSON error payload")
 	}
 }

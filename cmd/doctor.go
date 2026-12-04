@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
@@ -39,6 +42,9 @@ func findPWInstallationsOnPath(pathEnv string) []string {
 			if err != nil || info.IsDir() {
 				continue
 			}
+			if runtime.GOOS != "windows" && info.Mode()&0111 == 0 {
+				continue
+			}
 			clean := filepath.Clean(candidate)
 			key := clean
 			if runtime.GOOS == "windows" {
@@ -52,6 +58,8 @@ func findPWInstallationsOnPath(pathEnv string) []string {
 	}
 	return found
 }
+
+const doctorProbeTimeout = 5 * time.Second
 
 func newDoctorCmd() *cobra.Command {
 	return &cobra.Command{
@@ -88,45 +96,58 @@ func newDoctorCmd() *cobra.Command {
 			}
 			fmt.Fprintln(out)
 
-			var rows []doctorRow
+			managers := reg.All()
+			rows := make([]doctorRow, len(managers))
+			var wg sync.WaitGroup
+			for i, m := range managers {
+				wg.Add(1)
+				go func(idx int, mgr pm.Manager) {
+					defer wg.Done()
+					name := mgr.Name()
+					status := "Not Found"
+					binPath := "-"
+					ver := "-"
+					if reg.IsDisabled(name) {
+						status = "Disabled (config)"
+					} else {
+						probeCtx, cancel := context.WithTimeout(cmd.Context(), doctorProbeTimeout)
+						avail := mgr.IsAvailable(probeCtx)
+						if avail {
+							status = "Available"
+							if loc, ok := mgr.(pm.Locator); ok {
+								if p, err := loc.Path(); err == nil && p != "" {
+									binPath = p
+								}
+								if v, _ := loc.Version(probeCtx); v != "" {
+									ver = v
+								}
+							}
+						}
+						cancel()
+					}
+					rows[idx] = doctorRow{
+						name:    name,
+						status:  status,
+						version: ver,
+						path:    binPath,
+					}
+				}(i, m)
+			}
+			wg.Wait()
+
 			maxName := 7
 			maxStatus := 10
 			maxVer := 7
-
-			for _, mgr := range reg.All() {
-				name := mgr.Name()
-				avail := mgr.IsAvailable(cmd.Context())
-				status := "Not Found"
-				binPath := "-"
-				ver := "-"
-				if reg.IsDisabled(name) {
-					status = "Disabled (config)"
-				} else if avail {
-					status = "Available"
-					if loc, ok := mgr.(pm.Locator); ok {
-						if p, err := loc.Path(); err == nil && p != "" {
-							binPath = p
-						}
-						if v, _ := loc.Version(cmd.Context()); v != "" {
-							ver = v
-						}
-					}
-				}
-				if n := utf8.RuneCountInString(name); n > maxName {
+			for _, r := range rows {
+				if n := utf8.RuneCountInString(r.name); n > maxName {
 					maxName = n
 				}
-				if n := utf8.RuneCountInString(status); n > maxStatus {
+				if n := utf8.RuneCountInString(r.status); n > maxStatus {
 					maxStatus = n
 				}
-				if n := utf8.RuneCountInString(ver); n > maxVer {
+				if n := utf8.RuneCountInString(r.version); n > maxVer {
 					maxVer = n
 				}
-				rows = append(rows, doctorRow{
-					name:    name,
-					status:  status,
-					version: ver,
-					path:    binPath,
-				})
 			}
 
 			fmt.Fprintf(out, "Package Managers:\n")

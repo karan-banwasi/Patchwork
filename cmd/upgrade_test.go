@@ -649,3 +649,59 @@ func TestUpgradeCmd_ByManagerCancelAndCacheInvalidation(t *testing.T) {
 		t.Errorf("expected update cache to be removed after successful upgrade, stat err: %v", statErr)
 	}
 }
+
+type validatingUpgradeManager struct {
+	mockUpgradeManager
+}
+
+func (v *validatingUpgradeManager) ValidateID(id string) error {
+	return pm.ValidateGenericID(id)
+}
+
+func TestUpgradeCmd_MediumValidationDedupAndPinMessage(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	t.Setenv("PATCHWORK_CONFIG", cfgPath)
+	t.Setenv("PATCHWORK_HISTORY", filepath.Join(tmpDir, "history.jsonl"))
+
+	mockMgr := &validatingUpgradeManager{
+		mockUpgradeManager: mockUpgradeManager{
+			name: "winget",
+			updates: []pm.PackageUpdate{
+				{Id: "Git.Git", Name: "Git", Version: "2.40.0", AvailableVersion: "2.41.0", ManagerName: "winget"},
+			},
+		},
+	}
+	registryOverride = pm.NewRegistry(mockMgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	// 1. Invalid ID fails even under --dry-run with -m
+	badCmd := NewRootCmd()
+	badCmd.SetArgs([]string{"upgrade", "-m", "winget", "../evil", "--dry-run"})
+	if err := badCmd.Execute(); err == nil {
+		t.Fatalf("expected invalid ID to fail even on --dry-run")
+	}
+
+	// 2. Duplicate CLI IDs are deduplicated when upgrading
+	dupCmd := NewRootCmd()
+	dupCmd.SetOut(&bytes.Buffer{})
+	dupCmd.SetErr(&bytes.Buffer{})
+	dupCmd.SetArgs([]string{"upgrade", "-m", "winget", "Git.Git", "git.git", "-y"})
+	if err := dupCmd.Execute(); err != nil {
+		t.Fatalf("dedup upgrade failed: %v", err)
+	}
+	if len(mockMgr.upgradedIDs) != 1 {
+		t.Errorf("expected 1 upgrade call after dedup, got %v", mockMgr.upgradedIDs)
+	}
+
+	// 3. Pin + notFound reports only the pinned package in the error message
+	_ = os.WriteFile(cfgPath, []byte(`{"pinned_packages":["winget:Git.Git"]}`), 0600)
+	pinErrCmd := NewRootCmd()
+	pinErrCmd.SetOut(&bytes.Buffer{})
+	pinErrCmd.SetErr(&bytes.Buffer{})
+	pinErrCmd.SetArgs([]string{"upgrade", "Git.Git", "Missing.Pkg", "-y"})
+	err := pinErrCmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "Git.Git") || strings.Contains(err.Error(), "Missing.Pkg") {
+		t.Errorf("expected pinned error mentioning only Git.Git, got: %v", err)
+	}
+}

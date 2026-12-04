@@ -95,3 +95,19 @@ func TestNpmManager_OfflineMode(t *testing.T) {
 		t.Errorf("expected offline skip without executing npm, got updates=%v err=%v called=%v", updates, err, called)
 	}
 }
+
+func TestParseNpmOutdatedJSON_SkipsSentinelVersions(t *testing.T) {
+	raw := `{
+  "local-link": {"current": "linked", "wanted": "1.0.0", "latest": "1.0.0"},
+  "missing-pkg": {"current": "MISSING", "wanted": "1.0.0", "latest": "2.0.0"},
+  "git-dep": {"current": "git+https://example.com/repo.git", "wanted": "1.0.0", "latest": "1.0.0"},
+  "valid-pkg": {"current": "1.0.0", "wanted": "1.0.0", "latest": "1.1.0"}
+}`
+	updates, err := parseNpmOutdatedJSON(raw)
+	if err != nil {
+		t.Fatalf("parseNpmOutdatedJSON failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "valid-pkg" {
+		t.Errorf("expected only valid-pkg after skipping sentinel versions, got %+v", updates)
+	}
+}

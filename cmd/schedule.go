@@ -296,11 +296,10 @@ func newScheduleRunCmd() *cobra.Command {
 
 			st, err := schedule.LoadState()
 			if err != nil {
-				fmt.Fprintf(errOut, "Warning: failed to load schedule state: %v\n", err)
-				st = &schedule.State{Notify: true}
+				return fmt.Errorf("failed to load schedule state: %w", err)
 			}
 			if !stateExists {
-				st.Notify = true
+				st.Notify = notify
 			}
 
 			shouldNotify := notify
