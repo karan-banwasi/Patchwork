@@ -135,4 +135,31 @@ func TestConfigValidationErrors(t *testing.T) {
 	if err := cmd.Execute(); err == nil {
 		t.Errorf("expected error for invalid manager name")
 	}
+
+	// Read-only structured pins key cannot be set directly
+	cmd = NewRootCmd()
+	cmd.SetArgs([]string{"config", "set", "pins", "foo"})
+	if err := cmd.Execute(); err == nil {
+		t.Errorf("expected error when setting read-only key 'pins'")
+	}
+}
+
+func TestSplitCommandArgs(t *testing.T) {
+	args, err := splitCommandArgs(`"C:\Program Files\VS Code\bin\code.cmd" --wait --new-window`)
+	if err != nil {
+		t.Fatalf("splitCommandArgs failed: %v", err)
+	}
+	want := []string{`C:\Program Files\VS Code\bin\code.cmd`, `--wait`, `--new-window`}
+	if len(args) != len(want) {
+		t.Fatalf("expected %v, got %v", want, args)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Errorf("arg[%d]: want %q, got %q", i, want[i], args[i])
+		}
+	}
+
+	if _, err := splitCommandArgs(`"unterminated`); err == nil {
+		t.Errorf("expected error on unterminated quote")
+	}
 }

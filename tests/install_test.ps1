@@ -262,6 +262,24 @@ Assert-Equal "Set-LocalCodeSignature throws when not elevated" "$threw20" "True"
 $hasAdminHint20 = $errMsg20 -like "*Administrator*"
 Assert-Equal "Set-LocalCodeSignature non-elevated error mentions Administrator" "$hasAdminHint20" "True"
 
+# Test 21: Update-UserPathRegistry preserves REG_EXPAND_SZ and deduplicates normalized paths
+$targetTestDir = Join-Path $env:TEMP "PatchworkTestBin"
+$mockReg = @{
+    Value = "%USERPROFILE%\bin"
+    Kind  = [Microsoft.Win32.RegistryValueKind]::ExpandString
+}
+
+$added1 = Update-UserPathRegistry -InstallDir $targetTestDir -MockRegistry $mockReg -SkipBroadcast
+Assert-Equal "Update-UserPathRegistry adds missing directory" "$added1" "True"
+Assert-Equal "Update-UserPathRegistry preserves ExpandString kind" "$($mockReg.Kind)" "ExpandString"
+Assert-Equal "Update-UserPathRegistry keeps %USERPROFILE% unexpanded" "$($mockReg.Value)" "%USERPROFILE%\bin;$targetTestDir"
+
+$added2 = Update-UserPathRegistry -InstallDir "$targetTestDir\" -MockRegistry $mockReg -SkipBroadcast
+Assert-Equal "Update-UserPathRegistry is idempotent with trailing backslash" "$added2" "False"
+
+$added3 = Update-UserPathRegistry -InstallDir "$env:USERPROFILE\bin\" -MockRegistry $mockReg -SkipBroadcast
+Assert-Equal "Update-UserPathRegistry matches expanded %USERPROFILE% entry" "$added3" "False"
+
 $resultColor = if ($failCount -eq 0) { 'Green' } else { 'Red' }
 Write-Host "`nTest Results: $passCount passed, $failCount failed." -ForegroundColor $resultColor
 if ($failCount -ne 0) {

@@ -148,7 +148,7 @@ func TestHistoryCmd_ListFilterJsonAndClear(t *testing.T) {
 		Failed:    1,
 	})
 
-	// Table output with --limit 1 (newest first -> run-2)
+	// Table output with --limit 1 (newest first -> run-2, including item.Error)
 	stdout.Reset()
 	listCmd := NewRootCmd()
 	listCmd.SetOut(&stdout)
@@ -161,6 +161,21 @@ func TestHistoryCmd_ListFilterJsonAndClear(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "2.44.0 -> 2.45.0") {
 		t.Errorf("expected version transition in output, got:\n%s", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "Error: boom") {
+		t.Errorf("expected failed item error detail in output, got:\n%s", stdout.String())
+	}
+
+	// Reject negative limit and --clear combined with -m / -n
+	negCmd := NewRootCmd()
+	negCmd.SetArgs([]string{"history", "-n", "-1"})
+	if err := negCmd.Execute(); err == nil {
+		t.Errorf("expected error for negative --limit")
+	}
+	clearConflict := NewRootCmd()
+	clearConflict.SetArgs([]string{"history", "--clear", "-m", "npm"})
+	if err := clearConflict.Execute(); err == nil {
+		t.Errorf("expected error for --clear with -m")
 	}
 
 	// JSON output filtered by manager alias (-m chocolatey)
@@ -397,5 +412,83 @@ func TestRollbackCmd_ErrorCases(t *testing.T) {
 		if err := c.Execute(); err == nil {
 			t.Errorf("expected validation error for args %v, got nil", args)
 		}
+	}
+}
+
+func TestRollbackCmd_RecordsHistorySkipsInLastAndEnforcesJSON(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("PATCHWORK_HISTORY", filepath.Join(tmpDir, "history.jsonl"))
+	t.Setenv("PATCHWORK_CACHE", filepath.Join(tmpDir, "cache.json"))
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	t.Setenv("PATCHWORK_CONFIG", cfgPath)
+
+	mgr := &mockRollbackManager{
+		mockUpgradeManager: mockUpgradeManager{name: "npm"},
+	}
+	disabledMgr := &mockRollbackManager{
+		mockUpgradeManager: mockUpgradeManager{name: "winget"},
+	}
+	reg := pm.NewRegistry(mgr, disabledMgr)
+	reg.SetDisabled([]string{"winget"})
+	registryOverride = reg
+	t.Cleanup(func() { registryOverride = nil })
+
+	if err := history.Append(history.Entry{
+		RunID:     "upgrade-1",
+		Timestamp: time.Now().UTC(),
+		Items: []history.Item{
+			{Name: "eslint", ID: "eslint", Manager: "npm", FromVersion: "8.0.0", ToVersion: "9.0.0", Status: "Succeeded"},
+		},
+		Succeeded: 1,
+	}); err != nil {
+		t.Fatalf("seed history failed: %v", err)
+	}
+
+	// 1. JSON rollback suppresses banner output and records rollback entry with mode="rollback"
+	var stdout, stderr bytes.Buffer
+	cmd := NewRootCmd()
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"rollback", "--last", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("rollback --last --json failed: %v", err)
+	}
+	if strings.Contains(stdout.String(), "--- Rolling back") {
+		t.Errorf("expected --json stdout to suppress human banners, got:\n%s", stdout.String())
+	}
+	var summary upgrade.JSONSummary
+	if err := json.Unmarshal(stdout.Bytes(), &summary); err != nil {
+		t.Fatalf("expected valid JSON stdout, got unmarshal error: %v\n%s", err, stdout.String())
+	}
+	if summary.Succeeded != 1 {
+		t.Fatalf("expected Succeeded=1, got %+v", summary)
+	}
+
+	entries, err := history.LoadAll()
+	if err != nil {
+		t.Fatalf("LoadAll failed: %v", err)
+	}
+	if len(entries) != 2 || entries[1].Mode != "rollback" {
+		t.Fatalf("expected second history entry with mode=rollback, got %+v", entries)
+	}
+
+	// 2. Repeated rollback --last skips rollback-mode entries and resolves upgrade-1 again
+	stdout.Reset()
+	cmd2 := NewRootCmd()
+	cmd2.SetOut(&stdout)
+	cmd2.SetErr(&stderr)
+	cmd2.SetArgs([]string{"rollback", "--last", "--dry-run"})
+	if err := cmd2.Execute(); err != nil {
+		t.Fatalf("second rollback --last --dry-run failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "eslint (npm) to version 8.0.0") {
+		t.Errorf("expected --last to resolve original upgrade target 8.0.0, got:\n%s", stdout.String())
+	}
+
+	// 3. Disabled manager is rejected by rollback -m
+	cmdDisabled := NewRootCmd()
+	cmdDisabled.SetArgs([]string{"rollback", "-m", "winget", "--to", "1.0.0", "Git.Git"})
+	if err := cmdDisabled.Execute(); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Errorf("expected disabled manager error, got: %v", err)
 	}
 }

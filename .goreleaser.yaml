@@ -7,15 +7,16 @@ project_name: pw
 
 before:
   hooks:
-    - go mod tidy
     - go generate ./...
 
 builds:
   - id: pw
-    main: ./cmd/pw
+    main: .
     binary: pw
     env:
       - CGO_ENABLED=0
+    flags:
+      - -trimpath
     goos:
       - darwin
       - linux
@@ -62,7 +63,7 @@ sboms:
 signs:
   - cmd: cosign
     signature: "${artifact}.sigstore.json"
-    artifacts: checksum
+    artifacts: all
     output: true
     args:
       - "sign-blob"
@@ -70,6 +71,8 @@ signs:
       - "${artifact}"
       - "--yes"
 
+# Note: scripts/update-manifests.sh (invoked by .github/workflows/release.yml) is the
+# primary distribution manifest updater for Formula/pw.rb, bucket/pw.json, winget/, and flake.nix.
 brews:
   - name: pw
     repository:
@@ -89,6 +92,8 @@ brews:
 
 scoops:
   - name: pw
+    ids:
+      - default
     repository:
       owner: karan-banwasi
       name: Patchwork
@@ -98,16 +103,6 @@ scoops:
     homepage: "https://github.com/karan-banwasi/Patchwork"
     description: "Cross-platform CLI tool to check and manage package updates across multiple package managers"
     license: "MIT"
-    bin: pw.exe
-    checkver: github
-    autoupdate:
-      architecture:
-        64bit:
-          url: "https://github.com/karan-banwasi/Patchwork/releases/download/{{ .Tag }}/pw.exe"
-        arm64:
-          url: "https://github.com/karan-banwasi/Patchwork/releases/download/{{ .Tag }}/pw-arm64.exe"
-      hash:
-        url: "$baseurl/SHA256SUMS"
 
 changelog:
   sort: asc

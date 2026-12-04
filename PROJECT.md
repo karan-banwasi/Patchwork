@@ -6,7 +6,7 @@
 - **Core Domain**: `internal/pm` defining `Manager` interface, optional extension interfaces (`Locator`, `Cleaner`, `Deferrer`, `Refresher`, `BulkUpgrader`, `DetailedBulkUpgrader`, `OfflineConfigurable`, `NetworkDependent`, `IOConfigurable`, `OptionsConfigurable`, `WarningFetcher`, `TimeoutProvider`, `Lister`, `Installer`, `Rollbackable`), and `Runner` abstraction.
 - **Package Managers (24 Drivers)**: `internal/brew`, `internal/mas`, `internal/winget`, `internal/scoop`, `internal/choco`, `internal/psresource`, `internal/apt`, `internal/dnf`, `internal/pacman`, `internal/zypper`, `internal/flatpak`, `internal/snap`, `internal/npm`, `internal/pnpm`, `internal/bun`, `internal/dotnet`, `internal/uv`, `internal/pipx`, `internal/cargo`, `internal/rustup`, `internal/gem`, `internal/mise`, `internal/asdf`, `internal/vscode`.
 - **Core Subsystems**: `internal/upgrade`, `internal/version`, `internal/config`, `internal/history`, `internal/profile`, `internal/schedule`, `internal/httputil`, `internal/exitcodes`.
-- **CI / Distribution**: `.github/workflows/release.yml` and `.github/workflows/scorecard.yml` (plus `.golangci.yml`, GitHub Default Setup CodeQL, and `.github/dependabot.yml`), `.goreleaser.yaml`, `install.ps1`, `install.sh`, `winget/`, `Formula/`, `bucket/`.
+- **CI / Distribution**: `.github/workflows/release.yml`, `.github/workflows/nix.yml`, and `.github/workflows/scorecard.yml` (plus `.golangci.yml`, GitHub Default Setup CodeQL, and `.github/dependabot.yml`), `.goreleaser.yaml`, `install.ps1`, `install.sh`, `winget/`, `Formula/`, `bucket/`.
 
 ## Feature Inventory
 | # | Feature | Description | Milestone | Source |
@@ -56,14 +56,14 @@
 ## Interface Contracts
 ### Self-Update Asset & Checksum Resolver (`cmd/selfupdate.go`)
 - `resolveBinaryAsset(goos, goarch string) (assetName string, err error)`
-  - Maps `(windows, amd64) -> pw.exe` (or `pw-windows-amd64.exe`), `(windows, arm64) -> pw-arm64.exe` (or `pw-windows-arm64.exe`), `(darwin, arm64) -> pw-darwin-arm64`, `(darwin, amd64) -> pw-darwin-amd64`, `(linux, amd64) -> pw-linux-amd64`, `(linux, arm64) -> pw-linux-arm64`.
-- `fetchChecksumManifest(ctx context.Context, client *http.Client, release GitHubRelease) (map[string]string, error)`
+  - Maps `(windows, amd64) -> pw.exe`, `(windows, arm64) -> pw-arm64.exe`, `(darwin, arm64) -> pw-darwin-arm64`, `(darwin, amd64) -> pw-darwin-amd64`, `(linux, amd64) -> pw-linux-amd64`, `(linux, arm64) -> pw-linux-arm64`.
+- `downloadAssetBytes` + `parseSHA256Sums` / `extractExpectedSHA256`
   - Fetches and parses `SHA256SUMS` from the release assets (format: `<sha256>  <filename>`). Falls back to winget manifest only if on Windows and `SHA256SUMS` is unavailable.
 
 ## Code Layout
 - `main.go` & `cmd/pw/main.go`: CLI entry points.
-- `cmd/`: CLI commands (`root.go`, `selfupdate.go`, `selfupdate_notice.go`, `upgrade.go`, `check.go`, `pin.go`, `doctor.go`, `cleanup.go`, `config.go`, `history.go`, `rollback.go`, `export.go`, `import.go`, `schedule.go`, `version.go`).
+- `cmd/`: CLI commands (`root.go`, `selfupdate.go`, `selfupdate_notice.go`, `selfupdate_trust.go`, `upgrade.go`, `check.go`, `pin.go`, `doctor.go`, `cleanup.go`, `config.go`, `history.go`, `rollback.go`, `export.go`, `import.go`, `schedule.go`, `version.go`, `completion.go`, `format.go`, `selector.go`, `registry_*.go`).
 - `internal/pm/`: Package manager core interfaces (`Manager`, extension interfaces, `Registry`, `Runner`).
 - `internal/<manager>/`: Concrete drivers for 24 supported package managers.
 - `internal/{config,exitcodes,history,httputil,profile,schedule,upgrade,version}/`: Shared subsystems and domain logic.
-- `.github/workflows/`: Unified CI and Release workflow (`release.yml`) and OpenSSF Scorecard workflow (`scorecard.yml`), alongside `.golangci.yml`, GitHub Default Setup CodeQL, and `.github/dependabot.yml`.
+- `.github/workflows/`: Unified CI and Release workflow (`release.yml`), Nix CI workflow (`nix.yml`), and OpenSSF Scorecard workflow (`scorecard.yml`), alongside `.golangci.yml`, GitHub Default Setup CodeQL, and `.github/dependabot.yml`.

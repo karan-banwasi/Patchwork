@@ -134,3 +134,38 @@ func TestMockMultiSelector(t *testing.T) {
 		t.Errorf("expected simulated abort error, got: %v", err)
 	}
 }
+
+func TestInteractiveSelectLoop_ModifiedCSISequencesAndNarrowWidth(t *testing.T) {
+	candidates := make([]pm.PackageUpdate, 0, 12)
+	for i := 0; i < 12; i++ {
+		candidates = append(candidates, pm.PackageUpdate{
+			Id:               "pkg",
+			Name:             "VeryLongPackageNameThatNeedsTruncation",
+			Version:          "1.0.0",
+			AvailableVersion: "2.0.0",
+			ManagerName:      "winget",
+		})
+	}
+
+	// Modified Ctrl+Down (\x1b[1;5B), modified F2-style CSI (\x1b[1;5Q - must NOT quit),
+	// modified PageDown (\x1b[6;5~), Space to select, Enter to confirm.
+	input := "\x1b[1;5B\x1b[1;5Q \r"
+	var out bytes.Buffer
+	selected, err := runInteractiveSelectLoop(strings.NewReader(input), &out, "Select packages to upgrade with a very long prompt:", candidates, 60, 10)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(selected) != 1 {
+		t.Fatalf("expected 1 selected package, got %d", len(selected))
+	}
+
+	// Verify rendered header and footer lines do not exceed termWidth-1 visible runes after stripping ANSI escapes
+	plain := pm.StripANSI(out.String())
+	for _, line := range strings.Split(plain, "\r\n") {
+		if strings.HasPrefix(line, "?") || strings.Contains(line, "Move up/down") {
+			if len([]rune(line)) >= 60 {
+				t.Errorf("expected header/footer line width < 60, got len=%d line=%q", len([]rune(line)), line)
+			}
+		}
+	}
+}

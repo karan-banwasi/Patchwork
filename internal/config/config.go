@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -361,7 +362,15 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	closed = true
 
 	_ = os.Chmod(tmpName, perm) // Non-fatal on Windows
-	return os.Rename(tmpName, path)
+	err = os.Rename(tmpName, path)
+	if err != nil && runtime.GOOS == "windows" {
+		// Retry briefly in case antivirus or Windows Search holds a transient lock on the target file.
+		for attempt := 0; attempt < 5 && err != nil; attempt++ {
+			time.Sleep(time.Duration(attempt+1) * 25 * time.Millisecond)
+			err = os.Rename(tmpName, path)
+		}
+	}
+	return err
 }
 
 // SaveTo writes the configuration to a specific path with user-only permissions (0700/0600) atomically.
@@ -406,6 +415,45 @@ func normalizePinEntry(raw string) string {
 		}
 	}
 	return trimmed
+}
+
+var knownManagers = map[string]bool{
+	// Existing
+	"brew": true, "homebrew": true,
+	"winget": true,
+	"scoop":  true,
+	"choco":  true, "chocolatey": true,
+	"psresource": true, "powershell": true, "psresourceget": true,
+	"npm":    true,
+	"dotnet": true, "dotnet-tool": true,
+	"uv": true, "uv-tool": true, "python": true,
+	"cargo": true, "rust": true,
+
+	// Linux-native
+	"apt": true, "apt-get": true, "debian": true, "ubuntu": true,
+	"dnf": true, "yum": true, "fedora": true, "rhel": true,
+	"pacman": true, "arch": true,
+	"zypper": true, "opensuse": true, "suse": true,
+	"flatpak": true, "flathub": true,
+	"snap": true, "snapcraft": true, "snappy": true,
+
+	// macOS-native
+	"mas": true, "macappstore": true, "appstore": true,
+
+	// Cross-platform
+	"pipx": true, "pipx-app": true,
+	"gem": true, "rubygems": true, "ruby": true,
+	"pnpm": true, "pnpm-global": true,
+	"bun": true, "bun-global": true,
+	"rustup": true, "rust-toolchain": true,
+	"mise": true, "rtx": true,
+	"asdf":   true,
+	"vscode": true, "code": true, "vs-code": true,
+}
+
+// IsKnownManager reports whether name matches a canonical Patchwork manager or alias.
+func IsKnownManager(name string) bool {
+	return knownManagers[strings.ToLower(strings.TrimSpace(name))]
 }
 
 // AddPinEntry adds or updates a PinEntry with rich attributes (version constraint, reason, expiry).
@@ -583,7 +631,7 @@ func (c *Config) IsPinnedForManager(manager, id, name string) bool {
 	return violated
 }
 
-// SupportedKeys lists the user-configurable configuration keys.
+// SupportedKeys lists the configuration keys supported by `pw config get`.
 var SupportedKeys = []string{
 	"defaults.timeout",
 	"defaults.accept_agreements",
@@ -595,6 +643,21 @@ var SupportedKeys = []string{
 	"disabled_managers",
 	"accept_agreements",
 	"pins",
+	"pinned_packages",
+}
+
+// SettableKeys lists the configuration keys accepted by `pw config set`.
+// "pins" is omitted because structured pin entries are managed via `pw pin`/`pw unpin`.
+var SettableKeys = []string{
+	"defaults.timeout",
+	"defaults.accept_agreements",
+	"defaults.trust_repository",
+	"defaults.no_refresh",
+	"defaults.level",
+	"defaults.exclude",
+	"defaults.channel",
+	"disabled_managers",
+	"accept_agreements",
 	"pinned_packages",
 }
 
@@ -793,39 +856,6 @@ func (c *Config) Set(key string, val any) error {
 			return fmt.Errorf("invalid disabled_managers value: expected string or list of strings, got %T", val)
 		}
 
-		knownManagers := map[string]bool{
-			// Existing
-			"brew": true, "homebrew": true,
-			"winget": true,
-			"scoop":  true,
-			"choco":  true, "chocolatey": true,
-			"psresource": true, "powershell": true, "psresourceget": true,
-			"npm":    true,
-			"dotnet": true, "dotnet-tool": true,
-			"uv": true, "uv-tool": true, "python": true,
-			"cargo": true, "rust": true,
-
-			// Linux-native
-			"apt": true, "apt-get": true, "debian": true, "ubuntu": true,
-			"dnf": true, "yum": true, "fedora": true, "rhel": true,
-			"pacman": true, "arch": true,
-			"zypper": true, "opensuse": true, "suse": true,
-			"flatpak": true, "flathub": true,
-			"snap": true, "snapcraft": true, "snappy": true,
-
-			// macOS-native
-			"mas": true, "macappstore": true, "appstore": true,
-
-			// Cross-platform
-			"pipx": true, "pipx-app": true,
-			"gem": true, "rubygems": true, "ruby": true,
-			"pnpm": true, "pnpm-global": true,
-			"bun": true, "bun-global": true,
-			"rustup": true, "rust-toolchain": true,
-			"mise": true, "rtx": true,
-			"asdf":   true,
-			"vscode": true, "code": true, "vs-code": true,
-		}
 		var clean []string
 		for _, m := range list {
 			norm := strings.ToLower(strings.TrimSpace(m))
@@ -865,7 +895,7 @@ func (c *Config) Set(key string, val any) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown configuration key %q (supported: %s)", key, strings.Join(SupportedKeys, ", "))
+		return fmt.Errorf("unknown configuration key %q (supported: %s)", key, strings.Join(SettableKeys, ", "))
 	}
 }
 

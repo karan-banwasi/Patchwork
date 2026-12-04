@@ -121,15 +121,13 @@ func (u *UvManager) IsAvailable(ctx context.Context) bool {
 }
 
 func uvPath() (string, error) {
-	for _, name := range []string{"uv.exe", "uv"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"uv"}, []string{"uv.exe", "uv"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("uv executable not found")
 }
 
-var uvToolLineRegex = regexp.MustCompile(`^([A-Za-z0-9_.\-]+)\s+v([0-9][^\s]*)$`)
+var uvToolLineRegex = regexp.MustCompile(`^([A-Za-z0-9_.\-]+)\s+v([0-9][^\s]*)(?:\s+.*)?$`)
 
 func parseUvToolList(output string) []pm.PackageUpdate {
 	var tools []pm.PackageUpdate

@@ -75,3 +75,22 @@ func TestMise_InstallPackage(t *testing.T) {
 		t.Error("expected error for flag injection in version")
 	}
 }
+
+func TestMise_ListInstalledSkipsUninstalledEntries(t *testing.T) {
+	jsonOut := `{
+		"node": [
+			{"version": "20.12.0", "active": true, "installed": true},
+			{"version": "22.0.0", "active": true, "installed": false}
+		],
+		"python": [
+			{"version": "3.12.0", "active": true, "installed": false}
+		]
+	}`
+	pkgs, err := parseMiseLsJSON(jsonOut)
+	if err != nil {
+		t.Fatalf("parseMiseLsJSON failed: %v", err)
+	}
+	if len(pkgs) != 1 || pkgs[0].ID != "node" || pkgs[0].Version != "20.12.0" {
+		t.Fatalf("expected only installed node 20.12.0, got %+v", pkgs)
+	}
+}

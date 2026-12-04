@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
+	semver "github.com/karan-banwasi/patchwork/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -37,15 +39,62 @@ func parseExpiry(s string) (*time.Time, error) {
 	if strings.HasSuffix(s, "d") || strings.HasSuffix(s, "D") {
 		daysStr := s[:len(s)-1]
 		if days, err := strconv.Atoi(daysStr); err == nil {
+			if days <= 0 {
+				return nil, fmt.Errorf("expiry duration %q must be positive", s)
+			}
 			t := time.Now().AddDate(0, 0, days).UTC()
 			return &t, nil
 		}
 	}
 	if d, err := time.ParseDuration(s); err == nil {
+		if d <= 0 {
+			return nil, fmt.Errorf("expiry duration %q must be positive", s)
+		}
 		t := time.Now().Add(d).UTC()
 		return &t, nil
 	}
 	return nil, fmt.Errorf("invalid expiry format %q (expected RFC3339, YYYY-MM-DD, or duration like 30d, 24h)", s)
+}
+
+func validatePinConstraint(constraint string) error {
+	trimmed := strings.TrimSpace(constraint)
+	if trimmed == "" {
+		return nil
+	}
+	hasClause := false
+	for _, raw := range strings.Split(trimmed, ",") {
+		if strings.TrimSpace(raw) != "" {
+			hasClause = true
+			break
+		}
+	}
+	if !hasClause {
+		return fmt.Errorf("invalid version constraint %q: no valid clauses", constraint)
+	}
+	if _, err := semver.EvaluateConstraint("", "1.0.0", trimmed); err != nil {
+		return fmt.Errorf("invalid version constraint %q: %w", constraint, err)
+	}
+	return nil
+}
+
+func findExistingPin(cfg *config.Config, target string) (config.PinEntry, bool) {
+	if cfg == nil {
+		return config.PinEntry{}, false
+	}
+	trimmed := strings.TrimSpace(target)
+	var targetMgr, targetID string
+	if idx := strings.IndexByte(trimmed, ':'); idx > 0 && idx < len(trimmed)-1 {
+		targetMgr = strings.ToLower(strings.TrimSpace(trimmed[:idx]))
+		targetID = strings.TrimSpace(trimmed[idx+1:])
+	} else {
+		targetID = trimmed
+	}
+	for _, p := range cfg.Pins {
+		if strings.EqualFold(strings.TrimSpace(p.Manager), targetMgr) && strings.EqualFold(strings.TrimSpace(p.ID), targetID) {
+			return p, true
+		}
+	}
+	return config.PinEntry{}, false
 }
 
 func newPinCmd() *cobra.Command {
@@ -68,16 +117,23 @@ func newPinCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := validatePinConstraint(versionFlag); err != nil {
+				return err
+			}
+			for _, id := range args {
+				if strings.TrimSpace(id) == "" {
+					return errors.New("package identifier cannot be empty")
+				}
+			}
+
+			verChanged := cmd.Flags().Changed("version")
+			reasonChanged := cmd.Flags().Changed("reason")
+			expiresChanged := cmd.Flags().Changed("expires")
 
 			anyChanged := false
-			for _, id := range args {
-				entry := config.PinEntry{
-					ID:        id,
-					Version:   versionFlag,
-					Reason:    reasonFlag,
-					ExpiresAt: exp,
-				}
-				if versionFlag == "" && reasonFlag == "" && exp == nil {
+			for _, rawID := range args {
+				id := strings.TrimSpace(rawID)
+				if !verChanged && !reasonChanged && !expiresChanged {
 					if !cfg.Pin(id) {
 						cmd.Printf("Package %q is already pinned.\n", id)
 						continue
@@ -85,17 +141,37 @@ func newPinCmd() *cobra.Command {
 					anyChanged = true
 					cmd.Printf("Pinned package %q (will be skipped during check and upgrade).\n", id)
 				} else {
-					cfg.AddPinEntry(entry)
+					existing, found := findExistingPin(cfg, id)
+					entry := config.PinEntry{
+						ID:        id,
+						Version:   versionFlag,
+						Reason:    reasonFlag,
+						ExpiresAt: exp,
+					}
+					if found {
+						if !verChanged {
+							entry.Version = existing.Version
+						}
+						if !reasonChanged {
+							entry.Reason = existing.Reason
+						}
+						if !expiresChanged {
+							entry.ExpiresAt = existing.ExpiresAt
+						}
+					}
+					if !cfg.AddPinEntry(entry) {
+						return fmt.Errorf("failed to pin package %q", id)
+					}
 					anyChanged = true
 					var details []string
-					if versionFlag != "" {
-						details = append(details, fmt.Sprintf("version: %s", versionFlag))
+					if entry.Version != "" {
+						details = append(details, fmt.Sprintf("version: %s", entry.Version))
 					}
-					if reasonFlag != "" {
-						details = append(details, fmt.Sprintf("reason: %s", reasonFlag))
+					if entry.Reason != "" {
+						details = append(details, fmt.Sprintf("reason: %s", entry.Reason))
 					}
-					if exp != nil {
-						details = append(details, fmt.Sprintf("expires: %s", exp.Format("2006-01-02")))
+					if entry.ExpiresAt != nil {
+						details = append(details, fmt.Sprintf("expires: %s", entry.ExpiresAt.Format("2006-01-02")))
 					}
 					cmd.Printf("Pinned package %q (%s).\n", id, strings.Join(details, ", "))
 				}

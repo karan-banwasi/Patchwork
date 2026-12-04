@@ -32,6 +32,9 @@ func TestPSResourceRollbackPackage(t *testing.T) {
 	if !strings.Contains(mock.args[3], "Install-PSResource") || strings.Contains(mock.args[3], "-TrustRepository") {
 		t.Errorf("unexpected script block when TrustRepository=false: %q", mock.args[3])
 	}
+	if !strings.Contains(mock.args[3], "$ErrorActionPreference = 'Stop'") || !strings.Contains(mock.args[3], "-ErrorAction Stop") {
+		t.Errorf("expected RollbackPackage scriptblock to enforce terminating errors: %q", mock.args[3])
+	}
 
 	mgr.TrustRepository = true
 	if err := mgr.RollbackPackage(context.Background(), "PSReadLine", "2.3.4"); err != nil {

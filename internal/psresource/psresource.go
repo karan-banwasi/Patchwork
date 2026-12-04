@@ -118,7 +118,7 @@ $ErrorActionPreference = 'Stop'
 try {
     if (-not (Get-Command Get-InstalledPSResource -ErrorAction SilentlyContinue)) { exit 0 }
     $rawInstalled = try {
-        Get-InstalledPSResource -Scope CurrentUser -ErrorAction Stop
+        Get-InstalledPSResource -ErrorAction Stop
     } catch {
         if ($_.FullyQualifiedErrorId -like "*InstalledPackageNotFound*" -or $_.Exception.Message -like "*No match was found*") {
             $null
@@ -127,25 +127,38 @@ try {
         }
     }
     if (-not $rawInstalled) { exit 0 }
-    $installed = $rawInstalled | Group-Object Name | ForEach-Object { $_.Group | Sort-Object {[version]($_.Version -replace '-.*$','')} -Descending | Select-Object -First 1 }`
+    $installed = $rawInstalled | Group-Object Name | ForEach-Object {
+        $_.Group | Sort-Object {
+            try { [version]($_.Version.ToString() -replace '[-+].*$','') } catch { [version]'0.0' }
+        } -Descending | Select-Object -First 1
+    }`
 
 const checkPSResourceScript = psResourceInstalledPreamble + `
     if (-not $installed) { exit 0 }
     $names = [string[]]($installed | Select-Object -ExpandProperty Name)
     if (-not $names -or $names.Count -eq 0) { exit 0 }
-    $found = Find-PSResource -Name $names -ErrorAction SilentlyContinue | Group-Object Name | ForEach-Object { $_.Group | Select-Object -First 1 }
+    $findErr = $null
+    $found = Find-PSResource -Name $names -ErrorAction SilentlyContinue -ErrorVariable findErr | Group-Object Name | ForEach-Object { $_.Group | Select-Object -First 1 }
+    if (-not $found -and $findErr) {
+        $fatalErr = $findErr | Where-Object { $_.FullyQualifiedErrorId -notlike "*ResourceNotFound*" -and $_.Exception.Message -notlike "*No match was found*" } | Select-Object -First 1
+        if ($fatalErr) {
+            throw $fatalErr
+        }
+    }
     if (-not $found) { exit 0 }
     $foundMap = @{}
     foreach ($f in $found) { $foundMap[$f.Name.ToLower()] = $f }
     $updates = @()
     foreach ($pkg in $installed) {
         $f = $foundMap[$pkg.Name.ToLower()]
-        if ($f -and ([string]$f.Version -ne [string]$pkg.Version)) {
+        $curVer = if ($pkg.Prerelease) { "$($pkg.Version)-$($pkg.Prerelease)" } else { [string]$pkg.Version }
+        $availVer = if ($f) { if ($f.Prerelease) { "$($f.Version)-$($f.Prerelease)" } else { [string]$f.Version } } else { '' }
+        if ($f -and ($availVer -ne $curVer)) {
             $updates += [PSCustomObject]@{
                 Name      = [string]$pkg.Name
                 Id        = [string]$pkg.Name
-                Version   = [string]$pkg.Version
-                Available = [string]$f.Version
+                Version   = $curVer
+                Available = $availVer
                 Source    = if ($pkg.Repository) { [string]$pkg.Repository } else { 'PSGallery' }
             }
         }
@@ -164,7 +177,7 @@ func (p *PSResourceManager) GetAvailableUpdates(ctx context.Context) ([]pm.Packa
 		return []pm.PackageUpdate{}, nil
 	}
 
-	exe, err := pwshPath()
+	exe, err := p.resolveExe()
 	if err != nil {
 		return nil, err
 	}
@@ -238,14 +251,14 @@ func (p *PSResourceManager) UpgradePackage(ctx context.Context, id string) error
 	if err := p.ValidateID(id); err != nil {
 		return err
 	}
-	exe, err := pwshPath()
+	exe, err := p.resolveExe()
 	if err != nil {
 		return err
 	}
 
-	scriptBlock := "& { param([string]$n) Update-PSResource -Name $n -Confirm:$false }"
+	scriptBlock := "& { param([string]$n) $ErrorActionPreference = 'Stop'; try { Update-PSResource -Name $n -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	if p.TrustRepository {
-		scriptBlock = "& { param([string]$n) Update-PSResource -Name $n -TrustRepository -Confirm:$false }"
+		scriptBlock = "& { param([string]$n) $ErrorActionPreference = 'Stop'; try { Update-PSResource -Name $n -TrustRepository -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	}
 
 	runner := p.runner

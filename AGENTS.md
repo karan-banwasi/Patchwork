@@ -27,7 +27,7 @@ Patchwork is a cross-platform CLI utility designed to iterate through packages t
 
 ## Architecture & Code Layout
 - `main.go` & `cmd/pw/main.go`: Entry points for the CLI tool (supporting both repo-root builds and `go install .../cmd/pw@latest`).
-- `cmd/`: Houses Cobra CLI commands (`root.go`, `check.go`, `upgrade.go`, `doctor.go`, `cleanup.go`, `pin.go`, `config.go`, `history.go`, `rollback.go`, `export.go`, `import.go`, `schedule.go`, `selfupdate.go`, `version.go`).
+- `cmd/`: Houses Cobra CLI commands (`root.go`, `check.go`, `upgrade.go`, `doctor.go`, `cleanup.go`, `pin.go`, `config.go`, `history.go`, `rollback.go`, `export.go`, `import.go`, `schedule.go`, `selfupdate.go`, `selfupdate_notice.go`, `selfupdate_trust.go`, `version.go`, `completion.go`, `format.go`, `selector.go`).
   - `registry_common.go` / `registry_windows.go` / `registry_darwin.go` / `registry_linux.go` / `registry_other.go`: Platform-gated registration of default package managers.
 - `internal/`: Core business logic decoupled by subsystem and package manager:
   - `internal/pm/`: Core `pm.Manager` interface, extension interfaces, `Registry`, and `Runner` abstraction.

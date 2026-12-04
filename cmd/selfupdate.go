@@ -94,8 +94,9 @@ type sigstoreBundle struct {
 }
 
 type bundleVerificationMat struct {
-	Certificate          *bundleCert      `json:"certificate"`
-	X509CertificateChain *bundleCertChain `json:"x509CertificateChain"`
+	Certificate          *bundleCert       `json:"certificate"`
+	X509CertificateChain *bundleCertChain  `json:"x509CertificateChain"`
+	TlogEntries          []bundleTlogEntry `json:"tlogEntries"`
 }
 
 type bundleCert struct {
@@ -155,16 +156,23 @@ func extractExpectedSHA256(installerYAML, arch string) string {
 	return ""
 }
 
-// detectManagedInstall checks whether the executable path belongs to a package manager (Winget or Scoop).
+// detectManagedInstall checks whether the executable path belongs to a package manager.
 func detectManagedInstall(exePath string) error {
 	normalized := strings.ReplaceAll(strings.ToLower(exePath), "/", `\`)
+	slashLower := strings.ReplaceAll(strings.ToLower(exePath), `\`, "/")
 	switch {
 	case strings.Contains(normalized, `\microsoft\winget\packages\`) || strings.Contains(normalized, `\microsoft\winget\links\`):
 		return fmt.Errorf("patchwork was installed with winget; run: winget upgrade KaranBanwasi.Patchwork (or pass --force to override)")
 	case strings.Contains(normalized, `\scoop\apps\`) || strings.Contains(normalized, `\scoop\shims\`):
 		return fmt.Errorf("patchwork was installed with Scoop; run: scoop update pw (or pass --force to override)")
-	case strings.Contains(strings.ToLower(exePath), "/cellar/patchwork/") || strings.Contains(strings.ToLower(exePath), "/opt/homebrew/") || strings.Contains(strings.ToLower(exePath), "/home/linuxbrew/") || strings.Contains(strings.ToLower(exePath), "/.linuxbrew/"):
+	case strings.Contains(normalized, `\chocolatey\bin\`) || strings.Contains(normalized, `\chocolatey\lib\`):
+		return fmt.Errorf("patchwork was installed with Chocolatey; run: choco upgrade patchwork (or pass --force to override)")
+	case strings.Contains(slashLower, "/cellar/patchwork/") || strings.Contains(slashLower, "/cellar/pw/") || strings.Contains(slashLower, "/opt/homebrew/") || strings.Contains(slashLower, "/home/linuxbrew/") || strings.Contains(slashLower, "/.linuxbrew/"):
 		return fmt.Errorf("patchwork was installed with Homebrew; run: brew upgrade pw (or pass --force to override)")
+	case strings.HasPrefix(slashLower, "/snap/") || strings.Contains(slashLower, "/snap/bin/"):
+		return fmt.Errorf("patchwork was installed with Snap; run: snap refresh pw (or pass --force to override)")
+	case strings.Contains(slashLower, "/nix/store/"):
+		return fmt.Errorf("patchwork is running from the read-only Nix store (%s); update via your Nix flake or profile (or pass --force to override)", exePath)
 	}
 	return nil
 }
@@ -249,13 +257,18 @@ func downloadAssetBytes(ctx context.Context, client *http.Client, asset *ghAsset
 	manCtx, manCancel := context.WithTimeout(ctx, metadataTimeout)
 	defer manCancel()
 
-	req, err := http.NewRequestWithContext(manCtx, http.MethodGet, asset.BrowserDownloadURL, nil)
+	targetURL := asset.BrowserDownloadURL
+	useAPI := token != "" && asset.URL != ""
+	if useAPI {
+		targetURL = asset.URL
+	}
+
+	req, err := http.NewRequestWithContext(manCtx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build asset request: %w", err)
 	}
 	req.Header.Set("User-Agent", "Patchwork-CLI")
-	if token != "" && asset.URL != "" {
-		req.URL, _ = req.URL.Parse(asset.URL)
+	if useAPI {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Accept", "application/octet-stream")
 	}
@@ -296,6 +309,7 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 	}
 
 	var certBytes []byte
+	var extraCerts []*x509.Certificate
 	if bundle.VerificationMaterial != nil {
 		if bundle.VerificationMaterial.Certificate != nil && bundle.VerificationMaterial.Certificate.RawBytes != "" {
 			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.Certificate.RawBytes)
@@ -306,6 +320,13 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.X509CertificateChain.Certificates[0].RawBytes)
 			if err == nil {
 				certBytes = b
+			}
+			for _, extra := range bundle.VerificationMaterial.X509CertificateChain.Certificates[1:] {
+				if eb, err := base64.StdEncoding.DecodeString(extra.RawBytes); err == nil {
+					if ec, err := x509.ParseCertificate(eb); err == nil {
+						extraCerts = append(extraCerts, ec)
+					}
+				}
 			}
 		}
 	}
@@ -368,6 +389,9 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 	if bundle.DSSEEnvelope == nil || len(bundle.DSSEEnvelope.Signatures) == 0 {
 		return errors.New("missing DSSE envelope or signatures in bundle")
 	}
+	if bundle.DSSEEnvelope.PayloadType != "application/vnd.in-toto+json" {
+		return fmt.Errorf("unexpected DSSE payloadType %q", bundle.DSSEEnvelope.PayloadType)
+	}
 
 	payloadBytes, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Payload)
 	if err != nil {
@@ -392,9 +416,39 @@ func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA s
 		return errors.New("cryptographic signature verification failed")
 	}
 
+	trust, err := activeAttestationTrustRoot()
+	if err != nil {
+		return fmt.Errorf("failed to load attestation trust root: %w", err)
+	}
+
+	integratedAt, err := verifyTlogEntries(bundle.VerificationMaterial.TlogEntries, trust, certBytes, payloadBytes, sigBytes)
+	if err != nil {
+		return err
+	}
+
+	intermediates := trust.buildIntermediatesPool(extraCerts)
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots:         trust.fulcioRoots,
+		Intermediates: intermediates,
+		CurrentTime:   integratedAt,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}); err != nil {
+		return fmt.Errorf("signing certificate chain verification failed: %w", err)
+	}
+
+	if err := verifyFulcioExtensions(cert, repo); err != nil {
+		return err
+	}
+
 	var stmt inTotoStatement
 	if err := json.Unmarshal(payloadBytes, &stmt); err != nil {
 		return fmt.Errorf("failed to parse in-toto statement: %w", err)
+	}
+	if stmt.Type != "https://in-toto.io/Statement/v1" && stmt.Type != "https://in-toto.io/Statement/v0.1" {
+		return fmt.Errorf("unexpected in-toto statement type %q", stmt.Type)
+	}
+	if stmt.PredicateType != "https://slsa.dev/provenance/v1" && stmt.PredicateType != "https://slsa.dev/provenance/v0.2" {
+		return fmt.Errorf("unexpected attestation predicateType %q", stmt.PredicateType)
 	}
 
 	digestMatched := false
@@ -426,18 +480,29 @@ func verifyAttestationGate(ctx context.Context, client *http.Client, apiBaseURL,
 			attCmd.Stderr = &outBuf
 			if err := attCmd.Run(); err != nil {
 				errOutput := strings.TrimSpace(outBuf.String())
-				if errOutput != "" {
-					return fmt.Errorf("GitHub artifact attestation verification failed: %w (%s)", err, errOutput)
+				lowerOut := strings.ToLower(errOutput)
+				isGhEnvFallback := strings.Contains(lowerOut, "not logged") ||
+					strings.Contains(lowerOut, "authentication") ||
+					strings.Contains(lowerOut, "unknown command") ||
+					strings.Contains(lowerOut, "gh auth login") ||
+					strings.Contains(lowerOut, "no github token")
+				if !isGhEnvFallback {
+					if errOutput != "" {
+						return fmt.Errorf("GitHub artifact attestation verification failed: %w (%s)", err, errOutput)
+					}
+					return fmt.Errorf("GitHub artifact attestation verification failed: %w", err)
 				}
-				return fmt.Errorf("GitHub artifact attestation verification failed: %w", err)
+			} else {
+				return nil
 			}
-			return nil
 		}
 	}
 
 	// Fallback when gh CLI is not installed: query GitHub attestations API directly
+	attCtx, attCancel := context.WithTimeout(ctx, metadataTimeout)
+	defer attCancel()
 	url := fmt.Sprintf("%s/repos/%s/attestations/sha256:%s", strings.TrimRight(apiBaseURL, "/"), repo, strings.ToLower(actualSHA))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(attCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("failed to build attestation query request: %w", err)
 	}
@@ -598,7 +663,11 @@ func fetchTargetRelease(ctx context.Context, client *http.Client, apiBaseURL, ch
 	return &rel, nil
 }
 
-func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, currentVersion, goos, goarch, exePath string, opts selfUpdateOptions, out io.Writer) error {
+func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, currentVersion, goos, goarch, exePath string, opts selfUpdateOptions, out io.Writer, errOut ...io.Writer) error {
+	warnOut := out
+	if len(errOut) > 0 && errOut[0] != nil {
+		warnOut = errOut[0]
+	}
 	if opts.skipAttestation && opts.requireAttestation {
 		return fmt.Errorf("cannot specify both --skip-attestation and --require-attestation")
 	}
@@ -754,13 +823,16 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 	defer dlCancel()
 
 	dlURL := targetAsset.BrowserDownloadURL
+	useAPI := token != "" && targetAsset.URL != ""
+	if useAPI {
+		dlURL = targetAsset.URL
+	}
 	reqDL, err := http.NewRequestWithContext(dlCtx, http.MethodGet, dlURL, nil)
 	if err != nil {
 		return err
 	}
 	reqDL.Header.Set("User-Agent", "Patchwork-CLI")
-	if token != "" && targetAsset.URL != "" {
-		reqDL.URL, _ = reqDL.URL.Parse(targetAsset.URL)
+	if useAPI {
 		reqDL.Header.Set("Authorization", "Bearer "+token)
 		reqDL.Header.Set("Accept", "application/octet-stream")
 	}
@@ -816,31 +888,41 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 			fmt.Fprintln(out, "Verified GitHub build provenance attestation.")
 		}
 	} else if !opts.json {
-		fmt.Fprintln(out, "Warning: Skipping build provenance attestation verification (--skip-attestation).")
+		fmt.Fprintln(warnOut, "Warning: Skipping build provenance attestation verification (--skip-attestation).")
 	}
 
 	_ = os.Chmod(tmpPath, 0755) //nolint:gosec // G302: self-updated binary must be executable
 
-	oldPath := exePath + ".old"
-	_ = os.Remove(oldPath)
+	if goos == "windows" {
+		oldPath := exePath + ".old"
+		_ = os.Remove(oldPath)
 
-	if err := os.Rename(exePath, oldPath); err != nil {
-		_ = os.Remove(tmpPath)
-		if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
-			return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+		if err := os.Rename(exePath, oldPath); err != nil {
+			_ = os.Remove(tmpPath)
+			if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
+				return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+			}
+			return fmt.Errorf("failed to move running binary: %w", err)
 		}
-		return fmt.Errorf("failed to move running binary: %w", err)
-	}
 
-	if err := os.Rename(tmpPath, exePath); err != nil {
-		// Rollback
-		_ = os.Rename(oldPath, exePath)
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("failed to replace binary with new version: %w", err)
-	}
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			// Rollback
+			_ = os.Rename(oldPath, exePath)
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("failed to replace binary with new version: %w", err)
+		}
 
-	// Best-effort cleanup of .old binary (on Windows this may remain until next update)
-	_ = os.Remove(oldPath)
+		// Best-effort cleanup of .old binary (on Windows this may remain until next update)
+		_ = os.Remove(oldPath)
+	} else {
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			_ = os.Remove(tmpPath)
+			if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
+				return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+			}
+			return fmt.Errorf("failed to replace binary with new version: %w", err)
+		}
+	}
 
 	if opts.json {
 		updated := true
@@ -859,6 +941,12 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 	return nil
 }
 
+func defaultSelfUpdateHTTPClient() *http.Client {
+	// Timeout=0 avoids capping the 10-minute binary download via http.Client.Timeout;
+	// per-request context timeouts govern metadata (30s) and binary downloads (10m).
+	return httputil.NewClient(httputil.WithTimeout(0))
+}
+
 func newSelfUpdateCmd() *cobra.Command {
 	var opts selfUpdateOptions
 
@@ -873,7 +961,10 @@ func newSelfUpdateCmd() *cobra.Command {
 				return errors.New("self-update requires network access and cannot run in --offline mode")
 			}
 
-			cfg, _ := config.Load()
+			cfg, cfgErr := config.Load()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
 			resolvedChannel, err := resolveChannel(opts.channel, opts.prerelease, cfg)
 			if err != nil {
 				return err
@@ -894,7 +985,7 @@ func newSelfUpdateCmd() *cobra.Command {
 
 			client := selfUpdateHTTPClient
 			if client == nil {
-				client = httputil.NewClient(httputil.WithTimeout(metadataTimeout))
+				client = defaultSelfUpdateHTTPClient()
 			}
 			return performSelfUpdate(
 				cmd.Context(),
@@ -906,13 +997,14 @@ func newSelfUpdateCmd() *cobra.Command {
 				exePath,
 				opts,
 				cmd.OutOrStdout(),
+				cmd.ErrOrStderr(),
 			)
 		},
 	}
 
-	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "Force self-update even if installed via Winget or Scoop")
+	cmd.Flags().BoolVarP(&opts.force, "force", "f", false, "Force self-update even if installed via a package manager (Winget, Scoop, Chocolatey, Homebrew, Snap, or Nix)")
 	cmd.Flags().BoolVar(&opts.skipAttestation, "skip-attestation", false, "Skip build provenance attestation verification")
-	cmd.Flags().BoolVar(&opts.requireAttestation, "require-attestation", false, "Require build provenance attestation even in offline/custom environments")
+	cmd.Flags().BoolVar(&opts.requireAttestation, "require-attestation", false, "Require build provenance attestation (fails if attestation is missing or unverifiable)")
 	cmd.Flags().BoolVar(&opts.offline, "offline", false, "Disable network access")
 	cmd.Flags().BoolVar(&opts.check, "check", false, "Check for a newer version without downloading or replacing the binary")
 	cmd.Flags().BoolVar(&opts.prerelease, "prerelease", false, "Include prerelease versions (shorthand for --channel prerelease)")

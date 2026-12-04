@@ -76,3 +76,11 @@ func TestUv_ListFailurePropagatesError(t *testing.T) {
 		t.Errorf("expected error message to contain stderr output, got: %v", err)
 	}
 }
+
+func TestUv_ParseToolListWithTrailingMetadata(t *testing.T) {
+	out := "ruff v0.8.0 (Python 3.12.7)\n- ruff\nblack v24.10.0 [required: >=3.11]\n"
+	tools := parseUvToolList(out)
+	if len(tools) != 2 || tools[0].Id != "ruff" || tools[0].Version != "0.8.0" || tools[1].Id != "black" || tools[1].Version != "24.10.0" {
+		t.Fatalf("expected annotated uv tools parsed cleanly, got %+v", tools)
+	}
+}

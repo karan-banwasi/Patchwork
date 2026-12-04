@@ -90,10 +90,8 @@ func (p *PipxManager) Path() (string, error) {
 	if p.exePath != "" {
 		return p.exePath, nil
 	}
-	for _, name := range []string{"pipx.exe", "pipx"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"pipx"}, []string{"pipx.exe", "pipx"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("pipx executable not found")
 }
@@ -129,8 +127,41 @@ type pipxVenvMetadata struct {
 		MainPackage struct {
 			Package        string `json:"package"`
 			PackageVersion string `json:"package_version"`
+			PackageOrURL   string `json:"package_or_url"`
 		} `json:"main_package"`
 	} `json:"metadata"`
+}
+
+func isLocalOrVCSPipxSpec(spec string) bool {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	if strings.Contains(s, "://") ||
+		strings.HasPrefix(lower, "git+") ||
+		strings.HasPrefix(lower, "hg+") ||
+		strings.HasPrefix(lower, "svn+") ||
+		strings.HasPrefix(lower, "bzr+") ||
+		strings.HasPrefix(lower, "file:") ||
+		strings.HasPrefix(lower, "-e ") ||
+		strings.Contains(lower, "@ http") ||
+		strings.Contains(lower, "@ git+") ||
+		strings.Contains(lower, "@ file:") {
+		return true
+	}
+	if strings.HasPrefix(s, "/") ||
+		strings.HasPrefix(s, `\`) ||
+		strings.HasPrefix(s, "./") ||
+		strings.HasPrefix(s, "../") ||
+		strings.HasPrefix(s, "~/") {
+		return true
+	}
+	// Windows drive path (e.g. C:\...)
+	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && (s[2] == '\\' || s[2] == '/') {
+		return true
+	}
+	return false
 }
 
 func parsePipxListJSON(output string) ([]pm.PackageUpdate, error) {
@@ -146,24 +177,33 @@ func parsePipxListJSON(output string) ([]pm.PackageUpdate, error) {
 
 	var packages []pm.PackageUpdate
 	for venvName, venv := range root.Venvs {
-		pkgName := venv.Metadata.MainPackage.Package
+		mainPkg := venv.Metadata.MainPackage
+		pkgName := strings.TrimSpace(mainPkg.Package)
 		if pkgName == "" {
 			pkgName = venvName
 		}
-		ver := venv.Metadata.MainPackage.PackageVersion
-		if pm.ValidatePipxID(pkgName) == nil && ver != "" {
+		id := venvName
+		if id == "" {
+			id = pkgName
+		}
+		ver := mainPkg.PackageVersion
+		if pm.ValidatePipxID(id) == nil && ver != "" {
+			src := "pypi"
+			if isLocalOrVCSPipxSpec(mainPkg.PackageOrURL) {
+				src = "local"
+			}
 			packages = append(packages, pm.PackageUpdate{
 				Name:        pkgName,
-				Id:          pkgName,
+				Id:          id,
 				Version:     ver,
-				Source:      "pypi",
+				Source:      src,
 				ManagerName: "pipx",
 			})
 		}
 	}
 
 	sort.Slice(packages, func(i, j int) bool {
-		return strings.ToLower(packages[i].Name) < strings.ToLower(packages[j].Name)
+		return strings.ToLower(packages[i].Id) < strings.ToLower(packages[j].Id)
 	})
 
 	return packages, nil
@@ -192,7 +232,14 @@ func (p *PipxManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(installed) == 0 {
+	var remoteCandidates []pm.PackageUpdate
+	for _, pkg := range installed {
+		if pkg.Source == "local" {
+			continue
+		}
+		remoteCandidates = append(remoteCandidates, pkg)
+	}
+	if len(remoteCandidates) == 0 {
 		return []pm.PackageUpdate{}, nil, nil
 	}
 
@@ -215,14 +262,18 @@ func (p *PipxManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm
 		sem        = make(chan struct{}, 4)
 	)
 
-	for _, pkg := range installed {
+	for _, pkg := range remoteCandidates {
 		wg.Add(1)
 		go func(pu pm.PackageUpdate) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			latest, err := httputil.FetchPyPILatestVersion(ctx, client, pu.Id)
+			pypiName := pu.Name
+			if pypiName == "" {
+				pypiName = pu.Id
+			}
+			latest, err := httputil.FetchPyPILatestVersion(ctx, client, pypiName)
 			if err != nil {
 				mu.Lock()
 				lookupErrs = append(lookupErrs, fmt.Errorf("%s: %w", pu.Id, err))
@@ -241,14 +292,14 @@ func (p *PipxManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm
 	wg.Wait()
 
 	sort.Slice(updates, func(i, j int) bool {
-		return strings.ToLower(updates[i].Name) < strings.ToLower(updates[j].Name)
+		return strings.ToLower(updates[i].Id) < strings.ToLower(updates[j].Id)
 	})
 
 	if len(lookupErrs) > 0 {
-		if len(lookupErrs) == len(installed) {
-			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %v", len(installed), lookupErrs[0])
+		if len(lookupErrs) == len(remoteCandidates) {
+			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %v", len(remoteCandidates), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %v", p.Name(), len(lookupErrs), len(installed), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %v", p.Name(), len(lookupErrs), len(remoteCandidates), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

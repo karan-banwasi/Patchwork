@@ -12,6 +12,44 @@ import (
 	"time"
 )
 
+// LookPath resolves an executable from unixNames on Unix platforms (preventing WSL PATH interop
+// from shadowing Linux binaries with Windows .cmd/.bat/.exe files) or winNames followed by
+// unixNames on Windows.
+func LookPath(unixNames, winNames []string) (string, error) {
+	return LookPathForOS(runtime.GOOS, unixNames, winNames)
+}
+
+// LookPathForOS resolves the first available executable name for the specified GOOS.
+func LookPathForOS(goos string, unixNames, winNames []string) (string, error) {
+	for _, name := range lookPathCandidates(goos, unixNames, winNames) {
+		if path, err := exec.LookPath(name); err == nil {
+			return path, nil
+		}
+	}
+	return "", os.ErrNotExist
+}
+
+func lookPathCandidates(goos string, unixNames, winNames []string) []string {
+	if goos == "windows" {
+		seen := make(map[string]struct{}, len(winNames)+len(unixNames))
+		out := make([]string, 0, len(winNames)+len(unixNames))
+		for _, n := range winNames {
+			if _, ok := seen[n]; !ok {
+				seen[n] = struct{}{}
+				out = append(out, n)
+			}
+		}
+		for _, n := range unixNames {
+			if _, ok := seen[n]; !ok {
+				seen[n] = struct{}{}
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	return append([]string(nil), unixNames...)
+}
+
 // InstalledPackage represents an installed package reported by a package manager.
 type InstalledPackage struct {
 	Name        string `json:"name"`
@@ -176,7 +214,7 @@ func (ExecRunner) Run(ctx context.Context, name string, args []string, stdin io.
 }
 
 var (
-	ansiEscape      = regexp.MustCompile(`\x1b\[[0-9;]*[mGKHFABCDJsuhl?]`)
+	ansiEscape      = regexp.MustCompile("\x1b\\[[0-9;?]*[A-Za-z]|\x1b\\][^\x07\x1b]*(?:\x07|\x1b\\\\)")
 	exitStatusRegex = regexp.MustCompile(`(?:^|\b)exit status (-?\d+)(?:\b|$)`)
 )
 
@@ -190,6 +228,20 @@ func WrapSudo(cmd string, args []string) (string, []string) {
 	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
 		if sudoPath, err := exec.LookPath("sudo"); err == nil {
 			return sudoPath, append([]string{cmd}, args...)
+		}
+	}
+	return cmd, args
+}
+
+// WrapSudoNonInteractive prepends `sudo -n` when executing non-interactive privileged Linux
+// commands (such as background or concurrent refreshes) so sudo never prompts on stdin.
+func WrapSudoNonInteractive(cmd string, args []string) (string, []string) {
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		if sudoPath, err := exec.LookPath("sudo"); err == nil {
+			wrapped := make([]string, 0, len(args)+2)
+			wrapped = append(wrapped, "-n", cmd)
+			wrapped = append(wrapped, args...)
+			return sudoPath, wrapped
 		}
 	}
 	return cmd, args

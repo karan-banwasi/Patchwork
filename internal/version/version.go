@@ -10,13 +10,15 @@ import (
 
 // Pre-release phase weights (lower means earlier/older)
 const (
-	phaseDev     = -2.0
-	phaseAlpha   = -1.3
-	phaseBeta    = -1.2
-	phasePreview = -1.15
-	phaseRC      = -1.1
-	phaseFinal   = 0.0
-	phasePost    = 1.0
+	phaseLessThan = -3.0
+	phaseDev      = -2.0
+	phasePreOther = -1.4
+	phaseAlpha    = -1.3
+	phaseBeta     = -1.2
+	phasePreview  = -1.15
+	phaseRC       = -1.1
+	phaseFinal    = 0.0
+	phasePost     = 1.0
 )
 
 var (
@@ -29,7 +31,7 @@ var (
 	// SemVer build metadata: e.g. "+build.123"
 	buildMetadataRegex = regexp.MustCompile(`\+[0-9A-Za-z.\-_]+`)
 	// Pre-release tag regex: matches optional separator followed by tag and optional integer
-	phaseTagRegex = regexp.MustCompile(`(?i)([._-]?(?:dev|alpha|preview|beta|candidate|post|rev)|(?:[._-]|\d)(?:rc|[abcr]))([0-9]*)`)
+	phaseTagRegex = regexp.MustCompile(`(?i)([._-]?(?:dev|nightly|alpha|preview|beta|candidate|post|rev)|(?:[._-]|\d)(?:rc|[abcr]))([0-9]*)`)
 )
 
 // Compare returns -1 if v1 < v2 (v2 is newer), 0 if v1 == v2, and 1 if v1 > v2 (v1 is newer).
@@ -57,19 +59,30 @@ func Compare(ecosystem, v1, v2 string) int {
 
 	eco := strings.ToLower(ecosystem)
 
-	// Strip build metadata (+...) before comparing
+	if isLinuxEcosystem(eco) {
+		return compareLinuxPkg(v1, v2)
+	}
+
+	// Strip build metadata (+...) before comparing non-Linux ecosystems
 	v1Clean := buildMetadataRegex.ReplaceAllString(v1, "")
 	v2Clean := buildMetadataRegex.ReplaceAllString(v2, "")
 
 	switch eco {
 	case "uv", "python", "pypi", "pipx":
 		return comparePEP440(v1Clean, v2Clean)
-	case "apt", "deb", "debian", "dnf", "zypper", "rpm", "pacman", "arch":
-		return compareLinuxPkg(v1Clean, v2Clean)
 	case "brew", "homebrew":
 		return compareBrew(v1Clean, v2Clean)
 	default:
 		return compareGeneric(v1Clean, v2Clean)
+	}
+}
+
+func isLinuxEcosystem(eco string) bool {
+	switch eco {
+	case "apt", "deb", "debian", "dnf", "zypper", "rpm", "pacman", "arch":
+		return true
+	default:
+		return false
 	}
 }
 
@@ -92,20 +105,91 @@ func compareLinuxPkg(v1, v2 string) int {
 	u1, r1 := splitPkgRelease(v1Rest)
 	u2, r2 := splitPkgRelease(v2Rest)
 
-	cmp := compareGeneric(u1, u2)
-	if cmp != 0 {
+	if cmp := compareLinuxSegment(u1, u2); cmp != 0 {
 		return cmp
 	}
-	if r1 == "" && r2 != "" {
-		return -1
-	}
-	if r1 != "" && r2 == "" {
-		return 1
-	}
-	if r1 != "" && r2 != "" {
-		return compareGeneric(r1, r2)
+	if r1 != "" || r2 != "" {
+		return compareLinuxSegment(r1, r2)
 	}
 	return 0
+}
+
+func linuxCharOrder(b byte) int {
+	switch {
+	case b == '~':
+		return -1
+	case b == 0:
+		return 0
+	case (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z'):
+		return int(b)
+	default:
+		return int(b) + 256
+	}
+}
+
+// compareLinuxSegment compares Debian/RPM version strings following dpkg/rpmvercmp
+// rules: '~' sorts before end-of-string, letters sort before non-letters, and digit
+// runs are compared numerically without leading zeros.
+func compareLinuxSegment(a, b string) int {
+	i, j := 0, 0
+	for i < len(a) || j < len(b) {
+		// Compare non-digit runs
+		for (i < len(a) && !isASCIIDigit(a[i])) || (j < len(b) && !isASCIIDigit(b[j])) {
+			var ca, cb byte
+			if i < len(a) && !isASCIIDigit(a[i]) {
+				ca = a[i]
+			}
+			if j < len(b) && !isASCIIDigit(b[j]) {
+				cb = b[j]
+			}
+			oa, ob := linuxCharOrder(ca), linuxCharOrder(cb)
+			if oa < ob {
+				return -1
+			}
+			if oa > ob {
+				return 1
+			}
+			if ca == 0 && cb == 0 {
+				break
+			}
+			i++
+			j++
+		}
+
+		// Skip leading zeros in digit runs
+		for i < len(a) && a[i] == '0' {
+			i++
+		}
+		for j < len(b) && b[j] == '0' {
+			j++
+		}
+
+		startA, startB := i, j
+		for i < len(a) && isASCIIDigit(a[i]) {
+			i++
+		}
+		for j < len(b) && isASCIIDigit(b[j]) {
+			j++
+		}
+		da, db := a[startA:i], b[startB:j]
+		if len(da) != len(db) {
+			if len(da) < len(db) {
+				return -1
+			}
+			return 1
+		}
+		if da != db {
+			if da < db {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
 }
 
 func splitPkgRelease(s string) (upstream, release string) {
@@ -175,9 +259,41 @@ type parsedVersion struct {
 	segments []int
 	phase    float64
 	phaseNum int
+	preParts []string
+}
+
+func isFinalReleaseTag(tag string) bool {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "stable", "final", "release", "ga", "rtm":
+		return true
+	default:
+		return false
+	}
+}
+
+func applyUnlistedSuffix(pv *parsedVersion, core string, idx int) string {
+	if core[idx] == '-' {
+		suffix := core[idx+1:]
+		if plus := strings.IndexByte(suffix, '+'); plus != -1 {
+			suffix = suffix[:plus]
+		}
+		suffix = strings.ToLower(strings.TrimSpace(suffix))
+		if suffix != "" && !isFinalReleaseTag(suffix) {
+			pv.phase = phasePreOther
+			pv.preParts = strings.Split(suffix, ".")
+		}
+	}
+	return core[:idx]
 }
 
 func parseVersion(v string) parsedVersion {
+	isLessThan := false
+	trimmed := strings.TrimSpace(v)
+	if strings.HasPrefix(trimmed, "<") && !strings.HasPrefix(trimmed, "<=") {
+		isLessThan = true
+		v = strings.TrimSpace(strings.TrimPrefix(trimmed, "<"))
+	}
+
 	v = strings.TrimPrefix(v, "v")
 	v = strings.TrimPrefix(v, "V")
 
@@ -198,7 +314,7 @@ func parseVersion(v string) parsedVersion {
 		// Single letter tags (a, b, c, r) must not be followed by letters (e.g. -release, -candidate)
 		if len(tag) == 1 && afterTagIdx < len(v) && ((v[afterTagIdx] >= 'a' && v[afterTagIdx] <= 'z') || (v[afterTagIdx] >= 'A' && v[afterTagIdx] <= 'Z')) {
 			if idx := strings.IndexAny(core, "-+"); idx != -1 {
-				core = core[:idx]
+				core = applyUnlistedSuffix(&pv, core, idx)
 			}
 		} else {
 			core = v[:start]
@@ -207,7 +323,7 @@ func parseVersion(v string) parsedVersion {
 			switch tag {
 			case "post", "rev", "r":
 				pv.phase = phasePost
-			case "dev":
+			case "dev", "nightly":
 				pv.phase = phaseDev
 			case "rc", "c", "candidate":
 				pv.phase = phaseRC
@@ -230,7 +346,11 @@ func parseVersion(v string) parsedVersion {
 			}
 		}
 	} else if idx := strings.IndexAny(core, "-+"); idx != -1 {
-		core = core[:idx]
+		core = applyUnlistedSuffix(&pv, core, idx)
+	}
+
+	if isLessThan && pv.phase == phaseFinal {
+		pv.phase = phaseLessThan
 	}
 
 	parts := strings.Split(core, ".")
@@ -324,6 +444,59 @@ func compareGeneric(v1, v2 string) int {
 		return 1
 	}
 
+	if len(p1.preParts) > 0 || len(p2.preParts) > 0 {
+		return comparePreParts(p1.preParts, p2.preParts)
+	}
+
+	return 0
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func comparePreParts(a, b []string) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] == b[i] {
+			continue
+		}
+		aNum, bNum := isAllDigits(a[i]), isAllDigits(b[i])
+		switch {
+		case aNum && bNum:
+			na, _ := strconv.Atoi(a[i])
+			nb, _ := strconv.Atoi(b[i])
+			if na < nb {
+				return -1
+			}
+			if na > nb {
+				return 1
+			}
+		case aNum != bNum:
+			if aNum {
+				return -1
+			}
+			return 1
+		default:
+			if a[i] < b[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
 	return 0
 }
 
@@ -398,6 +571,9 @@ func EvaluateConstraint(ecosystem, versionStr, constraint string) (bool, error) 
 		ref = strings.TrimSpace(ref)
 		if ref == "" {
 			return false, fmt.Errorf("invalid constraint %q: missing version operand", clause)
+		}
+		if strings.HasPrefix(ref, "<") || strings.HasPrefix(ref, ">") || strings.HasPrefix(ref, "=") || strings.HasPrefix(ref, "~") || strings.HasPrefix(ref, "^") || strings.HasPrefix(ref, "!") || strings.ContainsAny(ref, " \t\r\n") || !strings.ContainsAny(ref, "0123456789") {
+			return false, fmt.Errorf("invalid constraint %q: invalid version operand %q", clause, ref)
 		}
 
 		switch op {

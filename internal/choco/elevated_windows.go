@@ -104,7 +104,7 @@ func runElevated(ctx context.Context, exe string, args ...string) error {
 		return fmt.Errorf("UAC elevation canceled or failed: %w", callErr)
 	}
 	if sei.hProcess != 0 {
-		defer windows.CloseHandle(sei.hProcess)
+		defer func() { _ = windows.CloseHandle(sei.hProcess) }()
 		for {
 			event, waitErr := windows.WaitForSingleObject(sei.hProcess, 250)
 			if event == windows.WAIT_OBJECT_0 {
@@ -120,7 +120,7 @@ func runElevated(ctx context.Context, exe string, args ...string) error {
 			}
 		}
 		var exitCode uint32
-		if err := windows.GetExitCodeProcess(sei.hProcess, &exitCode); err == nil && exitCode != 0 {
+		if err := windows.GetExitCodeProcess(sei.hProcess, &exitCode); err == nil && exitCode != 0 && exitCode != 3010 && exitCode != 1641 {
 			return fmt.Errorf("elevated choco process exited with code %d", exitCode)
 		}
 	}

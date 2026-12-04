@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -376,5 +377,115 @@ func TestScheduleCmd_RunUpdatesCacheStateAndNotifies(t *testing.T) {
 	}
 	if notifyCalls != 0 {
 		t.Errorf("expected 0 notifications when persisted state Notify=false, got %d", notifyCalls)
+	}
+}
+
+func TestScheduleCmd_AppliesPolicyDefaultsAndOfflineEnv(t *testing.T) {
+	setupScheduleTestHooks(t)
+	tmpDir := t.TempDir()
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	t.Setenv("PATCHWORK_CONFIG", cfgPath)
+	t.Setenv("PATCHWORK_SCHEDULE_STATE", filepath.Join(tmpDir, "schedule.json"))
+	t.Setenv("PATCHWORK_CACHE", filepath.Join(tmpDir, "cache.json"))
+	t.Setenv("PATCHWORK_OFFLINE", "1")
+
+	cfg := &config.Config{
+		Defaults: config.DefaultsConfig{
+			Level:   "minor",
+			Exclude: []string{"mockpm:skip-*"},
+		},
+	}
+	if err := cfg.SaveTo(cfgPath); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	mgr := &mockOfflineCheckManager{
+		mockUpgradeManager: mockUpgradeManager{
+			name: "mockpm",
+			updates: []pm.PackageUpdate{
+				{Id: "keep-minor", Name: "KeepMinor", Version: "1.0.0", AvailableVersion: "1.1.0", ManagerName: "mockpm"},
+				{Id: "major-pkg", Name: "MajorPkg", Version: "1.0.0", AvailableVersion: "2.0.0", ManagerName: "mockpm"},
+				{Id: "skip-pkg", Name: "SkipPkg", Version: "1.0.0", AvailableVersion: "1.0.1", ManagerName: "mockpm"},
+			},
+		},
+	}
+	registryOverride = pm.NewRegistry(mgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	var notifiedMsg string
+	scheduleNotifyFn = func(ctx context.Context, runner pm.Runner, goos, title, message string) error {
+		notifiedMsg = message
+		return nil
+	}
+
+	cmdRun := NewRootCmd()
+	cmdRun.SetOut(&bytes.Buffer{})
+	cmdRun.SetArgs([]string{"schedule", "run", "--notify=true"})
+	if err := cmdRun.Execute(); err != nil {
+		t.Fatalf("schedule run failed: %v", err)
+	}
+	if !mgr.offline {
+		t.Errorf("expected PATCHWORK_OFFLINE to set offline=true on manager")
+	}
+	if !strings.Contains(notifiedMsg, "1 update available: KeepMinor") {
+		t.Errorf("expected filtered notification for 1 update (KeepMinor), got: %q", notifiedMsg)
+	}
+
+	var barBuf bytes.Buffer
+	cmdBar := NewRootCmd()
+	cmdBar.SetOut(&barBuf)
+	cmdBar.SetArgs([]string{"schedule", "status", "--bar"})
+	if err := cmdBar.Execute(); err != nil {
+		t.Fatalf("schedule status --bar failed: %v", err)
+	}
+	if strings.TrimSpace(barBuf.String()) != "pw: 1 update" {
+		t.Errorf("expected status bar 'pw: 1 update' after policy filtering, got: %q", barBuf.String())
+	}
+}
+
+func TestScheduleRun_NotifyFalseFirstRunAndCorruptStateFailsClosed(t *testing.T) {
+	setupScheduleTestHooks(t)
+	tmpDir := t.TempDir()
+	statePath := filepath.Join(tmpDir, "schedule.json")
+	t.Setenv("PATCHWORK_CONFIG", filepath.Join(tmpDir, "config.json"))
+	t.Setenv("PATCHWORK_SCHEDULE_STATE", statePath)
+	t.Setenv("PATCHWORK_CACHE", filepath.Join(tmpDir, "cache.json"))
+
+	mockMgr := &mockUpgradeManager{
+		name:    "mockpm",
+		updates: []pm.PackageUpdate{{Id: "pkg.one", Name: "PkgOne", Version: "1.0", AvailableVersion: "2.0", ManagerName: "mockpm"}},
+	}
+	registryOverride = pm.NewRegistry(mockMgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	// 1. First run with --notify=false persists Notify=false
+	cmd1 := NewRootCmd()
+	cmd1.SetOut(&bytes.Buffer{})
+	cmd1.SetArgs([]string{"schedule", "run", "--notify=false"})
+	if err := cmd1.Execute(); err != nil {
+		t.Fatalf("first schedule run failed: %v", err)
+	}
+	st, err := schedule.LoadState()
+	if err != nil {
+		t.Fatalf("LoadState failed: %v", err)
+	}
+	if st.Notify {
+		t.Errorf("expected st.Notify=false on first run with --notify=false")
+	}
+
+	// 2. Corrupt schedule.json fails closed instead of overwriting
+	corruptData := []byte("{corrupt json")
+	if err := os.WriteFile(statePath, corruptData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmdBad := NewRootCmd()
+	cmdBad.SetOut(&bytes.Buffer{})
+	cmdBad.SetArgs([]string{"schedule", "run"})
+	if err := cmdBad.Execute(); err == nil {
+		t.Fatalf("expected schedule run to fail on corrupt schedule state")
+	}
+	after, _ := os.ReadFile(statePath)
+	if string(after) != string(corruptData) {
+		t.Errorf("expected corrupt schedule.json not to be overwritten, got %q", string(after))
 	}
 }

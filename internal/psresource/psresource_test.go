@@ -2,6 +2,9 @@ package psresource
 
 import (
 	"context"
+	"errors"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -33,6 +36,9 @@ func TestParsePSResourceJSON_ArrayAndSingle(t *testing.T) {
 }
 
 func TestPSResourceManager_GetAvailableUpdates_SystemExecution(t *testing.T) {
+	if os.Getenv("PATCHWORK_INTEGRATION") == "" {
+		t.Skip("skipping live PowerShell execution in unit tests (set PATCHWORK_INTEGRATION=1 to run)")
+	}
 	mgr := NewPSResourceManager()
 	ctx := context.Background()
 	if !mgr.IsAvailable(ctx) {
@@ -45,4 +51,96 @@ func TestPSResourceManager_GetAvailableUpdates_SystemExecution(t *testing.T) {
 	}
 	// If no updates or some updates, shouldn't panic or fail
 	_ = updates
+}
+
+func TestPSResourceManager_GetAvailableUpdates_Mocked(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("empty stdout returns empty slice", func(t *testing.T) {
+		mgr := NewPSResourceManager()
+		mgr.runner = &mockProfileRunner{stdout: "   \n"}
+		updates, err := mgr.GetAvailableUpdates(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(updates) != 0 {
+			t.Fatalf("expected 0 updates, got %d: %+v", len(updates), updates)
+		}
+	})
+
+	t.Run("valid JSON array parses updates", func(t *testing.T) {
+		mgr := NewPSResourceManager()
+		mgr.runner = &mockProfileRunner{
+			stdout: `[{"Name":"PSReadLine","Id":"PSReadLine","Version":"2.3.4","Available":"2.3.5","Source":"PSGallery"}]`,
+		}
+		updates, err := mgr.GetAvailableUpdates(ctx)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(updates) != 1 || updates[0].Id != "PSReadLine" || updates[0].AvailableVersion != "2.3.5" {
+			t.Fatalf("unexpected updates: %+v", updates)
+		}
+	})
+
+	t.Run("runner error with stderr returns wrapped error", func(t *testing.T) {
+		mgr := NewPSResourceManager()
+		mgr.runner = &mockProfileRunner{
+			stderr: "PSGallery unavailable",
+			err:    errors.New("exit status 1"),
+		}
+		_, err := mgr.GetAvailableUpdates(ctx)
+		if err == nil || !strings.Contains(err.Error(), "PSGallery unavailable") {
+			t.Fatalf("expected error containing stderr message, got: %v", err)
+		}
+	})
+}
+
+func TestPSResource_UpgradePackage(t *testing.T) {
+	mock := &mockProfileRunner{}
+	mgr := NewPSResourceManager()
+	mgr.runner = mock
+
+	if err := mgr.UpgradePackage(context.Background(), "PSReadLine"); err != nil {
+		t.Fatalf("UpgradePackage failed: %v", err)
+	}
+	if len(mock.ranArgs) != 5 || mock.ranArgs[4] != "PSReadLine" {
+		t.Fatalf("unexpected args: %v", mock.ranArgs)
+	}
+	script := mock.ranArgs[3]
+	if !strings.Contains(script, "$ErrorActionPreference = 'Stop'") || !strings.Contains(script, "-ErrorAction Stop") {
+		t.Errorf("expected UpgradePackage scriptblock to enforce terminating errors, got: %q", script)
+	}
+	if strings.Contains(script, "-TrustRepository") {
+		t.Errorf("did not expect -TrustRepository when TrustRepository=false, got: %q", script)
+	}
+
+	mgr.TrustRepository = true
+	if err := mgr.UpgradePackage(context.Background(), "PSReadLine"); err != nil {
+		t.Fatalf("UpgradePackage with TrustRepository failed: %v", err)
+	}
+	if !strings.Contains(mock.ranArgs[3], "-TrustRepository") || !strings.Contains(mock.ranArgs[3], "-ErrorAction Stop") {
+		t.Errorf("expected -TrustRepository and -ErrorAction Stop in scriptblock, got: %q", mock.ranArgs[3])
+	}
+
+	mgr.TrustRepository = false
+	mgr.runner = &mockProfileRunner{
+		stderr: "Repository 'PSGallery' is untrusted.",
+		err:    errors.New("exit status 1"),
+	}
+	err := mgr.UpgradePackage(context.Background(), "PSReadLine")
+	if err == nil || !strings.Contains(err.Error(), "repository is not trusted") {
+		t.Errorf("expected untrusted repository guidance error, got: %v", err)
+	}
+}
+
+func TestPSResource_ScriptCapturesFindErrorsAndPrereleases(t *testing.T) {
+	if !strings.Contains(checkPSResourceScript, "-ErrorVariable findErr") {
+		t.Errorf("expected checkPSResourceScript to capture Find-PSResource errors via -ErrorVariable findErr")
+	}
+	if !strings.Contains(checkPSResourceScript, "$pkg.Prerelease") {
+		t.Errorf("expected checkPSResourceScript to preserve .Prerelease strings")
+	}
+	if strings.Contains(psResourceInstalledPreamble, "-Scope CurrentUser") {
+		t.Errorf("expected Get-InstalledPSResource not to restrict exclusively to CurrentUser")
+	}
 }

@@ -34,10 +34,17 @@ func newCheckCmd() *cobra.Command {
 		Short: "Check for available updates",
 		Long:  `Iterate through supported package managers and check for available updates without installing them.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			registry, cfg := getDefaultRegistryAndConfig()
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
 			configureRegistryIO(registry, cmd.InOrStdin(), out, errOut)
+
+			if cfgErr != nil {
+				if !opts.includePinned {
+					return fmt.Errorf("cannot verify pinned packages: %w (use --include-pinned to bypass)", cfgErr)
+				}
+				fmt.Fprintf(errOut, "Warning: failed to load configuration: %v\n", cfgErr)
+			}
 
 			hydrateCommonDefaults(cmd, cfg, &opts.timeout, &opts.noRefresh, &opts.level, &opts.exclude)
 
@@ -45,7 +52,7 @@ func newCheckCmd() *cobra.Command {
 				return err
 			}
 
-			if opts.offline {
+			if opts.offline || isEnvTruthy("PATCHWORK_OFFLINE") {
 				opts.noRefresh = true
 				registry.SetOffline(true)
 			}
@@ -93,7 +100,7 @@ func newCheckCmd() *cobra.Command {
 				var err error
 				updates, pinnedCount, err = filterOutPinned(updates)
 				if err != nil {
-					return fmt.Errorf("cannot verify pinned packages: %w (use --include-pinned to bypass)", err)
+					return err
 				}
 			}
 

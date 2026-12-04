@@ -13,13 +13,15 @@ pw rollback [package-id...] [flags]
 ### Options
 
 ```
-      --dry-run          Preview rollback actions without modifying installed packages
-  -h, --help             help for rollback
-      --json             Output rollback results as JSON
-      --last             Roll back all succeeded packages from the most recent upgrade run
-  -m, --manager string   Scope rollback to a specific package manager
-      --run string       Roll back all succeeded packages from a specific upgrade run ID
-      --to string        Target version to roll back to (single package only)
+      --accept-agreements   Automatically accept winget source and package license agreements (default true)
+      --dry-run             Preview rollback actions without modifying installed packages
+  -h, --help                help for rollback
+      --json                Output rollback results as JSON
+      --last                Roll back all succeeded packages from the most recent upgrade run
+  -m, --manager string      Scope rollback to a specific package manager
+      --run string          Roll back all succeeded packages from a specific upgrade run ID
+      --to string           Target version to roll back to (single package only)
+      --trust-repository    Pass -TrustRepository when rolling back PowerShell PSResource modules
 ```
 
 ### SEE ALSO

@@ -78,11 +78,38 @@ func TestZypperManager_CleanupAndRefresh(t *testing.T) {
 	}
 
 	commands = nil
+	var mgrOut, mgrErr bytes.Buffer
+	var sawNilStdin bool
+	mgr.SetIO(strings.NewReader("ignored"), &mgrOut, &mgrErr)
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			commands = append(commands, strings.Join(args, " "))
+			sawNilStdin = stdin == nil
+			_, _ = stdout.Write([]byte("Repository 'Main' is up to date.\n"))
+			return nil
+		},
+	}
 	if err := mgr.Refresh(context.Background()); err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
-	if len(commands) != 1 || !strings.Contains(commands[0], "refresh") {
-		t.Errorf("expected refresh command, got: %v", commands)
+	if len(commands) != 1 || !strings.Contains(commands[0], "--non-interactive") || !strings.Contains(commands[0], "refresh") {
+		t.Errorf("expected --non-interactive refresh command, got: %v", commands)
+	}
+	if !sawNilStdin {
+		t.Errorf("expected nil stdin on Refresh")
+	}
+	if mgrOut.Len() != 0 {
+		t.Errorf("expected Refresh not to write to mgr.stdout, got %q", mgrOut.String())
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("Repository refresh failed"))
+			return errors.New("exit status 1")
+		},
+	}
+	if err := mgr.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "Repository refresh failed") {
+		t.Errorf("expected Refresh error to include stderr, got: %v", err)
 	}
 }
 
@@ -103,5 +130,30 @@ func TestZypperManager_GetAvailableUpdates_ExitCode100(t *testing.T) {
 	}
 	if len(updates) != 1 || updates[0].Id != "curl" {
 		t.Errorf("expected 1 update for curl, got: %+v", updates)
+	}
+}
+
+func TestZypperManager_NonInteractiveNoRefreshAndExitCode106(t *testing.T) {
+	var seenArgs []string
+	mgr := NewZypperManager()
+	mgr.exePath = "/usr/bin/zypper"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			seenArgs = append([]string(nil), args...)
+			_, _ = stdout.Write([]byte("v | repo | git | 2.43.0-1.1 | 2.44.0-1.1 | x86_64\n"))
+			return errors.New("exit status 106")
+		},
+	}
+
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil {
+		t.Fatalf("expected exit code 106 to succeed with parsed updates, got: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "git" {
+		t.Fatalf("expected git update, got %+v", updates)
+	}
+	joined := strings.Join(seenArgs, " ")
+	if !strings.Contains(joined, "--non-interactive") || !strings.Contains(joined, "--no-refresh") {
+		t.Errorf("expected --non-interactive and --no-refresh flags, got %v", seenArgs)
 	}
 }

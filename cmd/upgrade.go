@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
 	"github.com/karan-banwasi/patchwork/internal/history"
 	"github.com/karan-banwasi/patchwork/internal/pm"
@@ -88,8 +90,17 @@ func newUpgradeCmd() *cobra.Command {
 
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
-			registry, cfg := getDefaultRegistryAndConfig()
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
 			configureRegistryIO(registry, cmd.InOrStdin(), out, errOut)
+
+			ignorePins := opts.includePinned || opts.force
+			if cfgErr != nil {
+				if !ignorePins {
+					return fmt.Errorf("cannot verify pinned packages: %w (use --include-pinned or --force to bypass)", cfgErr)
+				}
+				fmt.Fprintf(errOut, "Warning: failed to load configuration: %v\n", cfgErr)
+			}
+
 			hydrateCommonDefaults(cmd, cfg, &opts.timeout, &opts.noRefresh, &opts.level, &opts.exclude)
 			if cfg != nil {
 				if !cmd.Flags().Changed("accept-agreements") {
@@ -110,7 +121,7 @@ func newUpgradeCmd() *cobra.Command {
 				AcceptAgreements: opts.acceptAgreements,
 				TrustRepository:  opts.trustRepository,
 			})
-			if opts.offline {
+			if opts.offline || isEnvTruthy("PATCHWORK_OFFLINE") {
 				opts.noRefresh = true
 				registry.SetOffline(true)
 			}
@@ -119,8 +130,6 @@ func newUpgradeCmd() *cobra.Command {
 				registry.FetchTimeout = opts.timeout
 			}
 			registry.SkipRefresh = opts.noRefresh
-
-			ignorePins := opts.includePinned || opts.force
 
 			var plan *upgrade.Plan
 
@@ -177,7 +186,16 @@ func newUpgradeCmd() *cobra.Command {
 						return err
 					}
 					var pkgs []pm.PackageUpdate
+					seenArgs := make(map[string]bool, len(args))
 					for _, packageId := range args {
+						if err := mgr.ValidateID(packageId); err != nil {
+							return err
+						}
+						key := strings.ToLower(packageId)
+						if seenArgs[key] {
+							continue
+						}
+						seenArgs[key] = true
 						pkgs = append(pkgs, pm.PackageUpdate{Name: packageId, Id: packageId, ManagerName: mgr.Name()})
 					}
 					allowed, pinSkipped, policySkipped, err := filterUpgradeCandidates(pkgs, ignorePins, opts.exclude, opts.level, errOut)
@@ -192,7 +210,11 @@ func newUpgradeCmd() *cobra.Command {
 							upgrade.NewSummary(skipped).Render(out)
 						}
 						if len(pinSkipped) > 0 && len(policySkipped) == 0 {
-							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(args, ", "))
+							var pinIDs []string
+							for _, r := range pinSkipped {
+								pinIDs = append(pinIDs, r.Package.Id)
+							}
+							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(pinIDs, ", "))
 						}
 						return nil
 					}
@@ -211,11 +233,22 @@ func newUpgradeCmd() *cobra.Command {
 
 					var matched []pm.PackageUpdate
 					var notFound []string
+					matchedKeys := make(map[string]bool)
+					seenArgs := make(map[string]bool, len(args))
 					for _, packageId := range args {
+						argKey := strings.ToLower(packageId)
+						if seenArgs[argKey] {
+							continue
+						}
+						seenArgs[argKey] = true
 						found := false
 						for _, u := range updates {
 							if strings.EqualFold(u.Id, packageId) || strings.EqualFold(u.Name, packageId) {
-								matched = append(matched, u)
+								pkgKey := strings.ToLower(u.ManagerName + ":" + u.Id)
+								if !matchedKeys[pkgKey] {
+									matchedKeys[pkgKey] = true
+									matched = append(matched, u)
+								}
 								found = true
 								break
 							}
@@ -250,7 +283,11 @@ func newUpgradeCmd() *cobra.Command {
 							upgrade.NewSummary(allSkipped).Render(out)
 						}
 						if len(pinnedSkipped) > 0 && len(policySkipped) == 0 {
-							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(args, ", "))
+							var pinIDs []string
+							for _, r := range pinnedSkipped {
+								pinIDs = append(pinIDs, r.Package.Id)
+							}
+							return fmt.Errorf("package %q is pinned (use --force or --include-pinned to upgrade)", strings.Join(pinIDs, ", "))
 						}
 						return nil
 					}
@@ -324,8 +361,13 @@ func newUpgradeCmd() *cobra.Command {
 							pkgs,
 						)
 						if err != nil {
-							fmt.Fprintf(out, "Selection skipped for %s.\n", mgrName)
-							continue
+							if errors.Is(err, ErrSelectionCanceled) {
+								if !opts.json {
+									fmt.Fprintln(out, "Selection canceled.")
+								}
+								return exitcodes.Wrap(exitcodes.ExitCanceled, ErrSelectionCanceled)
+							}
+							return fmt.Errorf("interactive selection failed: %w", err)
 						}
 						selectedPackages = append(selectedPackages, selected...)
 					}
@@ -404,6 +446,9 @@ func newUpgradeCmd() *cobra.Command {
 			executor.Stdin = cmd.InOrStdin()
 			executor.Concurrency = opts.concurrency
 			summary := executor.Execute(cmd.Context(), plan)
+			if !opts.dryRun && summary.Succeeded > 0 {
+				_ = os.Remove(config.CachePath())
+			}
 			if err := recordUpgradeHistory(summary, opts.manager); err != nil {
 				fmt.Fprintf(errOut, "Warning: failed to record upgrade history: %v\n", err)
 			}
@@ -446,6 +491,10 @@ func newUpgradeCmd() *cobra.Command {
 }
 
 func recordUpgradeHistory(summary upgrade.Summary, managerFilter string) error {
+	return recordRunHistory(summary, managerFilter, "")
+}
+
+func recordRunHistory(summary upgrade.Summary, managerFilter, mode string) error {
 	items := make([]history.Item, 0, len(summary.Results))
 	for _, r := range summary.Results {
 		item := history.Item{
@@ -466,6 +515,7 @@ func recordUpgradeHistory(summary upgrade.Summary, managerFilter string) error {
 		SchemaVersion: history.SchemaVersion,
 		RunID:         history.NewRunID(),
 		Timestamp:     time.Now().UTC(),
+		Mode:          mode,
 		ManagerFilter: managerFilter,
 		Items:         items,
 		Succeeded:     summary.Succeeded,

@@ -115,9 +115,11 @@ func TestUpdateManifestsScript(t *testing.T) {
 		type scoopArch struct {
 			URL  string `json:"url"`
 			Hash string `json:"hash"`
+			Bin  any    `json:"bin"`
 		}
 		type scoopManifest struct {
 			Version      string               `json:"version"`
+			Bin          any                  `json:"bin"`
 			Architecture map[string]scoopArch `json:"architecture"`
 		}
 		var scoop scoopManifest
@@ -127,11 +129,19 @@ func TestUpdateManifestsScript(t *testing.T) {
 		if scoop.Version != "9.8.7" {
 			t.Fatalf("expected Scoop version 9.8.7, got %q", scoop.Version)
 		}
-		if got := scoop.Architecture["64bit"]; got.URL != "https://github.com/karan-banwasi/Patchwork/releases/download/v9.8.7/pw.exe" || got.Hash != strings.ToLower(shaX64) {
+		if scoop.Bin != nil {
+			t.Fatalf("expected no top-level Scoop bin (breaks arm64), got %#v", scoop.Bin)
+		}
+		if got := scoop.Architecture["64bit"]; got.URL != "https://github.com/karan-banwasi/Patchwork/releases/download/v9.8.7/pw.exe" || got.Hash != strings.ToLower(shaX64) || got.Bin != "pw.exe" {
 			t.Fatalf("unexpected Scoop 64bit architecture entry: %+v", got)
 		}
-		if got := scoop.Architecture["arm64"]; got.URL != "https://github.com/karan-banwasi/Patchwork/releases/download/v9.8.7/pw-arm64.exe" || got.Hash != strings.ToLower(shaArm64) {
-			t.Fatalf("unexpected Scoop arm64 architecture entry: %+v", got)
+		gotArm64 := scoop.Architecture["arm64"]
+		if gotArm64.URL != "https://github.com/karan-banwasi/Patchwork/releases/download/v9.8.7/pw-arm64.exe" || gotArm64.Hash != strings.ToLower(shaArm64) {
+			t.Fatalf("unexpected Scoop arm64 architecture entry: %+v", gotArm64)
+		}
+		arm64BinBytes, err := json.Marshal(gotArm64.Bin)
+		if err != nil || string(arm64BinBytes) != `[["pw-arm64.exe","pw"]]` {
+			t.Fatalf("expected Scoop arm64 bin [[\"pw-arm64.exe\",\"pw\"]], got %s (err=%v)", string(arm64BinBytes), err)
 		}
 
 		wingetFiles := []string{
@@ -190,8 +200,8 @@ func TestUpdateManifestsScript(t *testing.T) {
 		if !strings.Contains(flakeText, `version = "9.8.7";`) {
 			t.Fatalf("flake.nix missing updated package version = \"9.8.7\";, got:\n%s", flakeText)
 		}
-		if strings.Contains(flakeText, `version = "0.3.2";`) {
-			t.Fatalf("flake.nix still contains stale version = \"0.3.2\";, got:\n%s", flakeText)
+		if strings.Contains(flakeText, `version = "0.3.3";`) {
+			t.Fatalf("flake.nix still contains old version = \"0.3.3\";, got:\n%s", flakeText)
 		}
 	})
 }

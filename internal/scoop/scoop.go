@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/version"
 )
 
 var (
@@ -89,7 +90,9 @@ func (s *ScoopManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Wri
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	_ = runner.Run(ctx, exe, []string{"cleanup", "*"}, nil, out, errOut)
+	if err := runner.Run(ctx, exe, []string{"cleanup", "*"}, nil, out, errOut); err != nil {
+		return fmt.Errorf("scoop cleanup failed: %w", err)
+	}
 	return runner.Run(ctx, exe, []string{"cache", "rm", "*"}, nil, out, errOut)
 }
 
@@ -234,7 +237,7 @@ func parseScoopOutput(output string) ([]pm.PackageUpdate, error) {
 		latestIdx := indexRunes(headerRunes, "Latest")
 
 		if nameIdx != -1 && instIdx != -1 && latestIdx != -1 && nameIdx < instIdx && instIdx < latestIdx {
-			// Find optional 4th column (e.g., Missing dependencies or Bucket)
+			// Find optional 4th column (e.g., Missing dependencies, Bucket, or Info)
 			missingIdx := -1
 			for _, colName := range []string{"Missing", "Dependencies", "Bucket", "Info"} {
 				idx := indexRunes(headerRunes, colName)
@@ -242,6 +245,7 @@ func parseScoopOutput(output string) ([]pm.PackageUpdate, error) {
 					missingIdx = idx
 				}
 			}
+			infoIdx := indexRunes(headerRunes, "Info")
 
 			startRow := headerIdx + 1
 			if startRow < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[startRow]), "----") {
@@ -273,7 +277,18 @@ func parseScoopOutput(output string) ([]pm.PackageUpdate, error) {
 					latest = strings.TrimSpace(string(runes[latestIdx:]))
 				}
 
-				if name != "" && !strings.HasPrefix(name, "-") && !strings.Contains(name, " ") && pm.ValidateScoopID(name) == nil {
+				info := ""
+				if infoIdx != -1 && len(runes) > infoIdx {
+					info = strings.ToLower(strings.TrimSpace(string(runes[infoIdx:])))
+				}
+				if strings.Contains(info, "held package") ||
+					strings.Contains(info, "manifest removed") ||
+					strings.Contains(info, "install failed") ||
+					strings.Contains(info, "deprecated") {
+					continue
+				}
+
+				if name != "" && latest != "" && !strings.HasPrefix(name, "-") && !strings.Contains(name, " ") && pm.ValidateScoopID(name) == nil && version.IsUpgrade("scoop", inst, latest) {
 					updates = append(updates, pm.PackageUpdate{
 						Name:             name,
 						Id:               name,
@@ -293,7 +308,7 @@ func parseScoopOutput(output string) ([]pm.PackageUpdate, error) {
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		matches := lineRegex.FindStringSubmatch(trimmed)
-		if len(matches) == 4 && pm.ValidateScoopID(matches[1]) == nil {
+		if len(matches) == 4 && pm.ValidateScoopID(matches[1]) == nil && version.IsUpgrade("scoop", matches[2], matches[3]) {
 			updates = append(updates, pm.PackageUpdate{
 				Name:             matches[1],
 				Id:               matches[1],

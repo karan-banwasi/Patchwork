@@ -28,7 +28,7 @@ func TestCheckCmd_UnknownManager(t *testing.T) {
 }
 
 func TestCheckCmd_ValidManagerAliases(t *testing.T) {
-	currentReg := getDefaultRegistry()
+	currentReg, _ := getDefaultRegistry()
 	crossPlatformAliases := []string{
 		"npm", "pnpm", "pnpm-global", "bun", "bun-global",
 		"dotnet", "dotnet-tool", "uv", "uv-tool", "pipx", "pipx-app",
@@ -406,5 +406,46 @@ func TestCheckCmd_PoliciesAndChangelog(t *testing.T) {
 	cmd3.SetArgs([]string{"check", "--level", "bogus"})
 	if err := cmd3.Execute(); err == nil {
 		t.Errorf("expected error for invalid --level")
+	}
+}
+
+type mockOfflineCheckManager struct {
+	mockUpgradeManager
+	offline bool
+}
+
+func (m *mockOfflineCheckManager) SetOffline(offline bool) {
+	m.offline = offline
+}
+
+func TestCheckCmd_PatchworkOfflineEnv(t *testing.T) {
+	t.Setenv("PATCHWORK_CONFIG", filepath.Join(t.TempDir(), "nonexistent.json"))
+	t.Setenv("PATCHWORK_OFFLINE", "true")
+
+	mgr := &mockOfflineCheckManager{
+		mockUpgradeManager: mockUpgradeManager{
+			name: "npm",
+			updates: []pm.PackageUpdate{
+				{Id: "eslint", Name: "eslint", Version: "8.0.0", AvailableVersion: "8.1.0", ManagerName: "npm"},
+			},
+		},
+	}
+	reg := pm.NewRegistry(mgr)
+	registryOverride = reg
+	t.Cleanup(func() { registryOverride = nil })
+
+	var stdout, stderr bytes.Buffer
+	cmd := NewRootCmd()
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"check", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("check with PATCHWORK_OFFLINE failed: %v", err)
+	}
+	if !mgr.offline {
+		t.Errorf("expected SetOffline(true) to be called when PATCHWORK_OFFLINE=true")
+	}
+	if !reg.SkipRefresh {
+		t.Errorf("expected registry.SkipRefresh=true when PATCHWORK_OFFLINE=true")
 	}
 }

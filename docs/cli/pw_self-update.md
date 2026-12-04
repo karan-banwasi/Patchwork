@@ -15,12 +15,12 @@ pw self-update [flags]
 ```
       --channel string        Release channel to check or update from (stable or prerelease)
       --check                 Check for a newer version without downloading or replacing the binary
-  -f, --force                 Force self-update even if installed via Winget or Scoop
+  -f, --force                 Force self-update even if installed via a package manager (Winget, Scoop, Chocolatey, Homebrew, Snap, or Nix)
   -h, --help                  help for self-update
       --json                  Output self-update status in JSON format
       --offline               Disable network access
       --prerelease            Include prerelease versions (shorthand for --channel prerelease)
-      --require-attestation   Require build provenance attestation even in offline/custom environments
+      --require-attestation   Require build provenance attestation (fails if attestation is missing or unverifiable)
       --skip-attestation      Skip build provenance attestation verification
 ```
 

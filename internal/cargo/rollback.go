@@ -41,7 +41,7 @@ func (c *CargoManager) RollbackPackage(ctx context.Context, id, targetVersion st
 		stderr = io.Discard
 	}
 
-	if err := runner.Run(ctx, exe, []string{"install", id, "--version", targetVersion, "--force"}, c.stdin, stdout, stderr); err != nil {
+	if err := runner.Run(ctx, exe, []string{"install", id, "--version", exactCargoVersionArg(targetVersion), "--force"}, c.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("cargo rollback failed for %s@%s: %w", id, targetVersion, err)
 	}
 	return nil

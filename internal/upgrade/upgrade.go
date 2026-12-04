@@ -25,6 +25,7 @@ const (
 	StatusSkippedPinned   Status = "Skipped (pinned)"
 	StatusSkippedExcluded Status = "Skipped (excluded)"
 	StatusSkippedLevel    Status = "Skipped (level)"
+	StatusCanceled        Status = "Skipped (canceled)"
 	StatusDryRun          Status = "Dry-Run"
 )
 
@@ -292,7 +293,7 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 	if len(phase1Groups) > 0 {
 		if e.Concurrency == 1 || len(phase1Groups) == 1 {
 			for _, g := range phase1Groups {
-				e.executeManagerGroup(ctx, g.items, stdout, stderr, stdout, stderr, targetResults)
+				e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults)
 			}
 		} else {
 			limit := len(phase1Groups)
@@ -307,11 +308,22 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 				wg.Add(1)
 				go func(grp managerGroup) {
 					defer wg.Done()
-					sem <- struct{}{}
-					defer func() { <-sem }()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						markGroupCanceled(grp.items, ctx.Err(), targetResults)
+						return
+					}
+
+					if ctx.Err() != nil {
+						markGroupCanceled(grp.items, ctx.Err(), targetResults)
+						return
+					}
 
 					var outBuf, errBuf bytes.Buffer
-					e.executeManagerGroup(ctx, grp.items, &outBuf, &errBuf, stdout, stderr, targetResults)
+					// Parallel buffered groups must not share interactive stdin while prompts are buffered.
+					e.executeManagerGroup(ctx, grp.items, nil, &outBuf, &errBuf, stdout, stderr, targetResults)
 
 					ioMu.Lock()
 					defer ioMu.Unlock()
@@ -329,16 +341,34 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 
 	// Phase 2: Deferred packages run sequentially after all non-deferred managers finish
 	for _, g := range phase2Groups {
-		e.executeManagerGroup(ctx, g.items, stdout, stderr, stdout, stderr, targetResults)
+		if ctx.Err() != nil {
+			markGroupCanceled(g.items, ctx.Err(), targetResults)
+			continue
+		}
+		e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults)
 	}
 
 	results = append(results, targetResults...)
 	return NewSummary(results)
 }
 
+func markGroupCanceled(items []indexedTarget, err error, targetResults []Result) {
+	if err == nil {
+		err = context.Canceled
+	}
+	for _, item := range items {
+		targetResults[item.origIdx] = Result{
+			Package: item.pkg,
+			Status:  StatusCanceled,
+			Error:   err,
+		}
+	}
+}
+
 func (e *Executor) executeManagerGroup(
 	ctx context.Context,
 	items []indexedTarget,
+	stdin io.Reader,
 	out io.Writer,
 	errOut io.Writer,
 	restoreOut io.Writer,
@@ -346,6 +376,10 @@ func (e *Executor) executeManagerGroup(
 	targetResults []Result,
 ) {
 	for i := 0; i < len(items); i++ {
+		if ctx.Err() != nil {
+			markGroupCanceled(items[i:], ctx.Err(), targetResults)
+			break
+		}
 		item := items[i]
 		pkg := item.pkg
 
@@ -365,7 +399,7 @@ func (e *Executor) executeManagerGroup(
 		}
 
 		if ioCfg, ok := mgr.(pm.IOConfigurable); ok {
-			ioCfg.SetIO(e.Stdin, out, errOut)
+			ioCfg.SetIO(stdin, out, errOut)
 		}
 
 		if err := mgr.ValidateID(pkg.Id); err != nil {

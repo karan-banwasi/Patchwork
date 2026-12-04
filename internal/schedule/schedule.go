@@ -318,7 +318,17 @@ func (s *Scheduler) isRegisteredWindows(ctx context.Context) (bool, error) {
 	var stdout, stderr bytes.Buffer
 	err := s.runner().Run(ctx, "schtasks", []string{"/Query", "/TN", windowsTaskName}, nil, &stdout, &stderr)
 	if err != nil {
-		return false, nil
+		combined := strings.ToLower(strings.TrimSpace(stderr.String() + " " + err.Error()))
+		if strings.Contains(combined, "cannot find") ||
+			strings.Contains(combined, "does not exist") ||
+			strings.Contains(combined, "not found") ||
+			(stderr.Len() == 0 && strings.Contains(combined, "exit")) {
+			return false, nil
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return false, fmt.Errorf("schtasks /Query failed: %w (%s)", err, msg)
+		}
+		return false, err
 	}
 	return true, nil
 }
@@ -672,6 +682,9 @@ func GenerateLaunchdPlist(binaryPath string, interval time.Duration, notify bool
 func quoteSystemdExec(bin string) string {
 	clean := strings.ReplaceAll(bin, "\r", "")
 	clean = strings.ReplaceAll(clean, "\n", "")
+	// Systemd ExecStart expands '%' specifiers and '$' environment variables unless doubled.
+	clean = strings.ReplaceAll(clean, `%`, `%%`)
+	clean = strings.ReplaceAll(clean, `$`, `$$`)
 	if strings.ContainsAny(clean, " \t\"'\\") {
 		escaped := strings.ReplaceAll(clean, `\`, `\\`)
 		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
@@ -737,29 +750,40 @@ func cronScheduleFromDuration(d time.Duration) string {
 			return fmt.Sprintf("0 0 */%d * *", days)
 		}
 		return "0 0 1 * *"
-	case totalMinutes >= 60 && totalMinutes%60 == 0:
-		hours := totalMinutes / 60
-		if hours == 1 {
+	case totalMinutes < 60:
+		switch {
+		case totalMinutes <= 17:
+			return "*/15 * * * *"
+		case totalMinutes <= 24:
+			return "*/20 * * * *"
+		case totalMinutes <= 44:
+			return "*/30 * * * *"
+		default:
 			return "0 * * * *"
 		}
-		if hours < 24 {
-			return fmt.Sprintf("0 */%d * * *", hours)
-		}
-		return "0 0 * * *"
-	case totalMinutes < 60:
-		if totalMinutes < 15 {
-			totalMinutes = 15
-		}
-		return fmt.Sprintf("*/%d * * * *", totalMinutes)
 	default:
-		hours := totalMinutes / 60
-		if hours < 1 {
-			hours = 1
+		// Snap hours to a clean divisor of 24 so cron runs at uniform intervals.
+		roundedHours := (totalMinutes + 30) / 60
+		divisors := []int{1, 2, 3, 4, 6, 8, 12, 24}
+		best := 1
+		bestDiff := 100
+		for _, div := range divisors {
+			diff := roundedHours - div
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff <= bestDiff {
+				bestDiff = diff
+				best = div
+			}
 		}
-		if hours >= 24 {
+		if best == 1 {
+			return "0 * * * *"
+		}
+		if best >= 24 {
 			return "0 0 * * *"
 		}
-		return fmt.Sprintf("0 */%d * * *", hours)
+		return fmt.Sprintf("0 */%d * * *", best)
 	}
 }
 
@@ -790,5 +814,7 @@ func GenerateCrontabEntry(binaryPath string, interval time.Duration, notify bool
 		return "", fmt.Errorf("interval %s must be at least %s", interval, MinInterval)
 	}
 	expr := cronScheduleFromDuration(interval)
-	return fmt.Sprintf("%s %s schedule run --quiet %s %s", expr, shellQuotePOSIX(binaryPath), notifyArg(notify), crontabMarker), nil
+	// Vixie cron converts unescaped '%' in the command field into newlines.
+	quotedPath := strings.ReplaceAll(shellQuotePOSIX(binaryPath), "%", `\%`)
+	return fmt.Sprintf("%s %s schedule run --quiet %s %s", expr, quotedPath, notifyArg(notify), crontabMarker), nil
 }

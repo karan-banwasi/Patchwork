@@ -2,7 +2,7 @@
 
 Patchwork provides stable, machine-readable JSON interfaces for automation tools, monitoring daemons, and shell status prompts.
 
-All JSON payloads emitted by Patchwork commands adhere to Semantic Versioning and include a top-level `"schema_version"` property.
+Operational `--json` outputs emitted by Patchwork commands adhere to Semantic Versioning and include a top-level `"schema_version"` property (`pw config list` is an exception, emitting raw `Config` JSON).
 
 ---
 
@@ -27,7 +27,7 @@ Emitted by `pw check --json`.
 | :--- | :--- | :--- |
 | `schema_version` | string | The schema version contract (`"1.0.0"`). |
 | `count` | integer | Total number of updates available across active managers. |
-| `pinned_skipped` | integer | Number of discovered updates suppressed because the package was pinned. |
+| `pinned_skipped` | integer | Number of discovered updates suppressed because the package was pinned (omitted if 0). |
 | `policy_skipped` | integer | Number of discovered updates suppressed by `--exclude` or `--level` upgrade policies (omitted if 0). |
 | `updates` | array of objects | List of available package updates. |
 
@@ -70,7 +70,7 @@ Each object in `updates` contains:
 
 ## 3. Upgrade Command Schema (`pw upgrade --json`)
 
-Emitted by `pw upgrade --json` (with `--all`, `--dry-run`, or explicit package IDs).
+Emitted by `pw upgrade --json` (with `--all`, `--yes`, or explicit package IDs; `--dry-run` may be combined with those flags).
 
 ### Schema Definition
 | Field | Type | Description |
@@ -78,18 +78,18 @@ Emitted by `pw upgrade --json` (with `--all`, `--dry-run`, or explicit package I
 | `schema_version` | string | The schema version contract (`"1.0.0"`). |
 | `dry_run` | boolean | `true` if simulated via `--dry-run`, `false` if real upgrade executed. |
 | `total` | integer | Total number of packages targeted in this plan. |
-| `succeeded` | integer | Number of packages upgraded successfully (or simulated in dry-run). |
+| `succeeded` | integer | Number of packages upgraded successfully. |
 | `failed` | integer | Number of packages that failed to upgrade. |
-| `skipped` | integer | Number of packages skipped (e.g. pinned or deferred). |
+| `skipped` | integer | Number of packages skipped (e.g. dry-run, pinned, excluded, or level-capped). |
 | `results` | array of objects | Granular per-package outcome objects. |
 
 Each object in `results` contains:
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `package` | object | The package metadata (`name`, `id`, `version`, `available_version`, `manager`). |
-| `status` | string | Final state: `"Succeeded"`, `"Failed"`, `"Dry-Run"`, `"Skipped"`, `"Skipped (pinned)"`, `"Skipped (excluded)"`, or `"Skipped (level)"`. |
+| `status` | string | Final state: `"Succeeded"`, `"Failed"`, `"Dry-Run"`, `"Skipped"`, `"Skipped (pinned)"`, `"Skipped (pinned: <constraint/reason>)"`, `"Skipped (excluded)"`, or `"Skipped (level)"`. |
 | `duration_ms` | integer | Execution time for this package in milliseconds. |
-| `duration` | string | Human-readable duration string (e.g. `"1.24s"`). |
+| `duration` | string | Human-readable duration string rounded to `100ms` (e.g. `"1.2s"`). |
 | `error` | string or null | Error message if failed, or `null` if succeeded/dry-run. |
 
 ### Example Payload (Execution with Partial Failure)
@@ -112,7 +112,7 @@ Each object in `results` contains:
       },
       "status": "Succeeded",
       "duration_ms": 3410,
-      "duration": "3.41s",
+      "duration": "3.4s",
       "error": null
     },
     {
@@ -125,7 +125,7 @@ Each object in `results` contains:
       },
       "status": "Failed",
       "duration_ms": 1250,
-      "duration": "1.25s",
+      "duration": "1.3s",
       "error": "exit status 1: installer hash mismatch"
     }
   ]

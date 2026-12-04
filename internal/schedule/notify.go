@@ -3,6 +3,7 @@ package schedule
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"runtime"
@@ -31,13 +32,6 @@ func sanitizeNotificationText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// escapePowerShellSingleQuoted escapes a string for safe embedding inside a PowerShell
-// single-quoted literal ('...'), where the only special syntax is a doubled single quote.
-func escapePowerShellSingleQuoted(s string) string {
-	clean := sanitizeNotificationText(s)
-	return strings.ReplaceAll(clean, "'", "''")
-}
-
 // escapeAppleScriptString escapes a string for safe embedding inside an AppleScript
 // double-quoted literal ("...").
 func escapeAppleScriptString(s string) string {
@@ -45,6 +39,12 @@ func escapeAppleScriptString(s string) string {
 	clean = strings.ReplaceAll(clean, `\`, `\\`)
 	clean = strings.ReplaceAll(clean, `"`, `\"`)
 	return clean
+}
+
+// escapePangoMarkup escapes characters with Pango markup meaning for notify-send bodies.
+func escapePangoMarkup(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+	return r.Replace(s)
 }
 
 // SendNotification dispatches a native desktop notification using zero-dependency
@@ -69,10 +69,11 @@ func SendNotification(ctx context.Context, runner pm.Runner, goos, title, messag
 
 	switch goos {
 	case "windows":
-		psTitle := escapePowerShellSingleQuoted(cleanTitle)
-		psMsg := escapePowerShellSingleQuoted(cleanMsg)
+		b64Title := base64.StdEncoding.EncodeToString([]byte(cleanTitle))
+		b64Msg := base64.StdEncoding.EncodeToString([]byte(cleanMsg))
 		script := fmt.Sprintf(
-			"$t = '%s'; $m = '%s'; "+
+			"$t = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s')); "+
+				"$m = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('%s')); "+
 				"try { "+
 				"[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; "+
 				"$xml = New-Object Windows.Data.Xml.Dom.XmlDocument; "+
@@ -92,7 +93,7 @@ func SendNotification(ctx context.Context, runner pm.Runner, goos, title, messag
 				"Start-Sleep -Milliseconds 200; "+
 				"$n.Dispose() "+
 				"}",
-			psTitle, psMsg,
+			b64Title, b64Msg,
 		)
 		var stderr bytes.Buffer
 		args := []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script}
@@ -122,7 +123,8 @@ func SendNotification(ctx context.Context, runner pm.Runner, goos, title, messag
 	case "linux":
 		var stderr bytes.Buffer
 		// "--" terminates options so package names or titles beginning with "-" cannot be parsed as flags.
-		args := []string{"--app-name=Patchwork", "--", cleanTitle, cleanMsg}
+		// Escape Pango markup in notification body so package names containing '<', '>', '&' render literally.
+		args := []string{"--app-name=Patchwork", "--", cleanTitle, escapePangoMarkup(cleanMsg)}
 		if err := runner.Run(ctx, "notify-send", args, nil, &bytes.Buffer{}, &stderr); err != nil {
 			msg := strings.TrimSpace(stderr.String())
 			if msg != "" {

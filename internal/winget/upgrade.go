@@ -33,16 +33,24 @@ func buildUpgradeArgsWithOptions(id string, acceptAgreements bool) []string {
 	return args
 }
 
+func escapeBatchValue(s string) string {
+	return strings.ReplaceAll(s, "%", "%%")
+}
+
+func shouldRunIsolated(id string) bool {
+	return shouldOmitSilent(id)
+}
+
 // buildIsolatedUpgradeScript constructs the batch script used to run self-updating shell
 // or terminal upgrades in a standalone console window so that closing PowerShell or
 // Windows Terminal does not kill winget mid-install or swallow installer errors.
 func buildIsolatedUpgradeScript(wingetExe string, id string, args []string, statusFile string) string {
 	quotedArgs := make([]string, len(args))
 	for i, a := range args {
-		quotedArgs[i] = pm.EscapeWindowsArg(a)
+		quotedArgs[i] = escapeBatchValue(pm.EscapeWindowsArg(a))
 	}
-	cmdLine := fmt.Sprintf(`%s %s`, pm.QuoteWindowsArg(wingetExe), strings.Join(quotedArgs, " "))
-	safeDisplayID := pm.EscapeBatchText(id)
+	cmdLine := fmt.Sprintf(`%s %s`, escapeBatchValue(pm.QuoteWindowsArg(wingetExe)), strings.Join(quotedArgs, " "))
+	safeDisplayID := escapeBatchValue(pm.EscapeBatchText(id))
 
 	lines := []string{
 		"@echo off",
@@ -56,7 +64,7 @@ func buildIsolatedUpgradeScript(wingetExe string, id string, args []string, stat
 		"echo.",
 		cmdLine,
 		`set "EXIT_CODE=%ERRORLEVEL%"`,
-		fmt.Sprintf(`> %s echo %%EXIT_CODE%%`, pm.QuoteWindowsArg(statusFile)),
+		fmt.Sprintf(`> %s echo %%EXIT_CODE%%`, escapeBatchValue(pm.QuoteWindowsArg(statusFile))),
 		"echo.",
 		`if NOT "%EXIT_CODE%"=="0" (`,
 		"    echo ===============================================================================",
@@ -119,14 +127,15 @@ func (w *WingetManager) UpgradePackage(ctx context.Context, id string) error {
 		stderr = io.Discard
 	}
 
-	if strings.HasPrefix(cleanId, "microsoft.powershell") {
-		fmt.Fprintln(stdout, "Note: Upgrading PowerShell requires Windows Installer to close running PowerShell sessions.")
-		fmt.Fprintln(stdout, "Launching upgrade in an isolated console window so progress and errors are preserved when this shell closes.")
-		fmt.Fprintln(stdout, "IMPORTANT: Do not open a new PowerShell window until the isolated installer window finishes.")
-		return runIsolatedUpgrade(ctx, exe, id, args)
-	} else if strings.HasPrefix(cleanId, "microsoft.windowsterminal") {
-		fmt.Fprintln(stdout, "Note: Upgrading Windows Terminal will close or restart your terminal session.")
-		fmt.Fprintln(stdout, "Launching upgrade in an isolated console window so progress and errors are preserved.")
+	if pm.IsExecRunner(w.runner) && shouldRunIsolated(cleanId) {
+		if strings.Contains(cleanId, "powershell") || strings.Contains(cleanId, "pwsh") {
+			fmt.Fprintln(stdout, "Note: Upgrading PowerShell requires Windows Installer to close running PowerShell sessions.")
+			fmt.Fprintln(stdout, "Launching upgrade in an isolated console window so progress and errors are preserved when this shell closes.")
+			fmt.Fprintln(stdout, "IMPORTANT: Do not open a new PowerShell window until the isolated installer window finishes.")
+		} else {
+			fmt.Fprintln(stdout, "Note: Upgrading Windows Terminal will close or restart your terminal session.")
+			fmt.Fprintln(stdout, "Launching upgrade in an isolated console window so progress and errors are preserved.")
+		}
 		return runIsolatedUpgrade(ctx, exe, id, args)
 	}
 

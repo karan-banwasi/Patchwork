@@ -41,7 +41,7 @@ func (d *DotnetManager) RollbackPackage(ctx context.Context, id, targetVersion s
 		stderr = io.Discard
 	}
 
-	if err := runner.Run(ctx, exe, []string{"tool", "install", "-g", id, "--version", targetVersion}, d.stdin, stdout, stderr); err != nil {
+	if err := runner.Run(ctx, exe, []string{"tool", "update", "-g", id, "--version", targetVersion, "--allow-downgrade"}, d.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("dotnet rollback failed for %s@%s: %w", id, targetVersion, err)
 	}
 	return nil

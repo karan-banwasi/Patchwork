@@ -39,7 +39,10 @@ func newExportCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
 
-			registry := getDefaultRegistry()
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
 			configureRegistryIO(registry, cmd.InOrStdin(), io.Discard, errOut)
 
 			var targets []pm.Manager
@@ -130,20 +133,18 @@ func newExportCmd() *cobra.Command {
 			})
 
 			var pins []config.PinEntry
-			if opts.includePins {
-				if cfg, err := config.Load(); err == nil && cfg != nil {
-					for _, p := range cfg.Pins {
-						if targetMgrName != "" && p.Manager != "" {
-							resolved := p.Manager
-							if m, ok := registry.GetManager(p.Manager); ok {
-								resolved = m.Name()
-							}
-							if !strings.EqualFold(resolved, targetMgrName) {
-								continue
-							}
+			if opts.includePins && cfg != nil {
+				for _, p := range cfg.Pins {
+					if targetMgrName != "" && p.Manager != "" {
+						resolved := p.Manager
+						if m, ok := registry.GetManager(p.Manager); ok {
+							resolved = m.Name()
 						}
-						pins = append(pins, p)
+						if !strings.EqualFold(resolved, targetMgrName) {
+							continue
+						}
 					}
+					pins = append(pins, p)
 				}
 			}
 

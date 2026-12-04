@@ -47,7 +47,7 @@ If you are unable to use GitHub's private reporting feature, email the repositor
 ### Information to Include in Your Report
 To help us triage and investigate your report efficiently, please include:
 1. **Description**: A clear description of the vulnerability, including potential impact and severity (e.g., arbitrary code execution, privilege escalation, attestation bypass, insecure file handling).
-2. **Affected Components**: File paths, functions, or package managers involved (e.g., `cmd/selfupdate.go`, `internal/config/config.go`, `internal/pm/runner.go`).
+2. **Affected Components**: File paths, functions, or package managers involved (e.g., `cmd/selfupdate.go`, `internal/config/config.go`, `internal/pm/pm.go`).
 3. **Target Environment**: Operating system (Windows, macOS, Linux), system architecture (`amd64`, `arm64`), and Go version.
 4. **Reproduction Steps**: Step-by-step instructions or a minimal Proof of Concept (PoC) demonstrating the vulnerability.
 5. **Mitigation / Remediation**: Any suggested fixes, pull requests, or temporary workarounds.

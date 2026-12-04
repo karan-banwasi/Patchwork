@@ -9,9 +9,11 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"math/big"
@@ -43,8 +45,174 @@ func makeResponse(status int, body []byte) *http.Response {
 	}
 }
 
+type testSigstorePKI struct {
+	rootCert      *x509.Certificate
+	rootKey       *ecdsa.PrivateKey
+	interCert     *x509.Certificate
+	interKey      *ecdsa.PrivateKey
+	rekorKey      *ecdsa.PrivateKey
+	rekorLogIDB64 string
+	rekorLogIDHex string
+	trustRoot     *attestationTrustRoot
+}
+
+func newTestSigstorePKI(t *testing.T) *testSigstorePKI {
+	t.Helper()
+
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate root key: %v", err)
+	}
+	now := time.Now().UTC()
+	rootTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{Organization: []string{"test-sigstore"}, CommonName: "test-root"},
+		NotBefore:             now.Add(-24 * time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTmpl, rootTmpl, &rootKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("failed to create root cert: %v", err)
+	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		t.Fatalf("failed to parse root cert: %v", err)
+	}
+
+	interKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate intermediate key: %v", err)
+	}
+	interTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(2),
+		Subject:               pkix.Name{Organization: []string{"test-sigstore"}, CommonName: "test-intermediate"},
+		NotBefore:             now.Add(-24 * time.Hour),
+		NotAfter:              now.Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	interDER, err := x509.CreateCertificate(rand.Reader, interTmpl, rootCert, &interKey.PublicKey, rootKey)
+	if err != nil {
+		t.Fatalf("failed to create intermediate cert: %v", err)
+	}
+	interCert, err := x509.ParseCertificate(interDER)
+	if err != nil {
+		t.Fatalf("failed to parse intermediate cert: %v", err)
+	}
+
+	rekorKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate rekor key: %v", err)
+	}
+	rekorPubDER, err := x509.MarshalPKIXPublicKey(&rekorKey.PublicKey)
+	if err != nil {
+		t.Fatalf("failed to marshal rekor pub key: %v", err)
+	}
+	keyIDSum := sha256.Sum256(rekorPubDER)
+	rekorLogIDB64 := base64.StdEncoding.EncodeToString(keyIDSum[:])
+	rekorLogIDHex := hex.EncodeToString(keyIDSum[:])
+
+	roots := x509.NewCertPool()
+	roots.AddCert(rootCert)
+	tr := &attestationTrustRoot{
+		fulcioRoots:            roots,
+		fulcioIntermediateDERs: [][]byte{interDER},
+		rekorKeys: map[string]rekorKeyEntry{
+			rekorLogIDHex: {
+				pub:        &rekorKey.PublicKey,
+				validStart: now.Add(-24 * time.Hour),
+				validEnd:   now.Add(24 * time.Hour),
+			},
+		},
+	}
+
+	prev := attestationTrustRootOverride
+	attestationTrustRootOverride = tr
+	t.Cleanup(func() {
+		attestationTrustRootOverride = prev
+	})
+
+	return &testSigstorePKI{
+		rootCert:      rootCert,
+		rootKey:       rootKey,
+		interCert:     interCert,
+		interKey:      interKey,
+		rekorKey:      rekorKey,
+		rekorLogIDB64: rekorLogIDB64,
+		rekorLogIDHex: rekorLogIDHex,
+		trustRoot:     tr,
+	}
+}
+
+func mustFulcioExtension(t *testing.T, oid asn1.ObjectIdentifier, val string) pkix.Extension {
+	t.Helper()
+	b, err := asn1.MarshalWithParams(val, "utf8")
+	if err != nil {
+		t.Fatalf("failed to marshal ASN.1 extension: %v", err)
+	}
+	return pkix.Extension{Id: oid, Value: b}
+}
+
+func (p *testSigstorePKI) makeSignedTlogEntry(t *testing.T, leafCertDER, payloadBytes, sigBytes []byte, integratedAt time.Time) bundleTlogEntry {
+	t.Helper()
+	payloadSum := sha256.Sum256(payloadBytes)
+	verifierPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafCertDER})
+
+	bodyObj := map[string]any{
+		"apiVersion": "0.0.1",
+		"kind":       "dsse",
+		"spec": map[string]any{
+			"payloadHash": map[string]string{
+				"algorithm": "sha256",
+				"value":     hex.EncodeToString(payloadSum[:]),
+			},
+			"signatures": []map[string]string{
+				{
+					"signature": base64.StdEncoding.EncodeToString(sigBytes),
+					"verifier":  base64.StdEncoding.EncodeToString(verifierPEM),
+				},
+			},
+		},
+	}
+	bodyRaw, err := json.Marshal(bodyObj)
+	if err != nil {
+		t.Fatalf("failed to marshal tlog body: %v", err)
+	}
+	bodyB64 := base64.StdEncoding.EncodeToString(bodyRaw)
+	ts := integratedAt.Unix()
+	logIndex := int64(42)
+
+	canonical := fmt.Sprintf(`{"body":%q,"integratedTime":%d,"logID":%q,"logIndex":%d}`, bodyB64, ts, p.rekorLogIDHex, logIndex)
+	digest := sha256.Sum256([]byte(canonical))
+	setSig, err := ecdsa.SignASN1(rand.Reader, p.rekorKey, digest[:])
+	if err != nil {
+		t.Fatalf("failed to sign Rekor SET: %v", err)
+	}
+
+	var entry bundleTlogEntry
+	entry.LogIndex = json.Number(fmt.Sprintf("%d", logIndex))
+	entry.LogID.KeyID = p.rekorLogIDB64
+	entry.KindVersion.Kind = "dsse"
+	entry.KindVersion.Version = "0.0.1"
+	entry.IntegratedTime = json.Number(fmt.Sprintf("%d", ts))
+	entry.InclusionPromise = &struct {
+		SignedEntryTimestamp string `json:"signedEntryTimestamp"`
+	}{
+		SignedEntryTimestamp: base64.StdEncoding.EncodeToString(setSig),
+	}
+	entry.CanonicalizedBody = bodyB64
+	return entry
+}
+
 func createTestSigstoreBundle(t *testing.T, targetDigestHex, workflowURL string, corruptSig bool) []byte {
 	t.Helper()
+	pki := newTestSigstorePKI(t)
+
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("failed to generate ECDSA key: %v", err)
@@ -55,17 +223,24 @@ func createTestSigstoreBundle(t *testing.T, targetDigestHex, workflowURL string,
 		t.Fatalf("failed to parse workflow URL: %v", err)
 	}
 
+	now := time.Now().UTC()
 	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
+		SerialNumber: big.NewInt(100),
 		Subject: pkix.Name{
 			CommonName: "GitHub Actions",
 		},
-		NotBefore: time.Now().Add(-1 * time.Hour),
-		NotAfter:  time.Now().Add(1 * time.Hour),
-		URIs:      []*url.URL{u},
+		NotBefore:             now.Add(-5 * time.Minute),
+		NotAfter:              now.Add(5 * time.Minute),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+		BasicConstraintsValid: true,
+		URIs:                  []*url.URL{u},
+		ExtraExtensions: []pkix.Extension{
+			mustFulcioExtension(t, oidFulcioIssuerV2, expectedGitHubOIDCIssuer),
+		},
 	}
 
-	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &priv.PublicKey, priv)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, pki.interCert, &priv.PublicKey, pki.interKey)
 	if err != nil {
 		t.Fatalf("failed to create certificate: %v", err)
 	}
@@ -101,12 +276,15 @@ func createTestSigstoreBundle(t *testing.T, targetDigestHex, workflowURL string,
 		sig[len(sig)-1] ^= 0xFF
 	}
 
+	tlogEntry := pki.makeSignedTlogEntry(t, certDER, payloadBytes, sig, now)
+
 	bundle := sigstoreBundle{
 		MediaType: "application/vnd.dev.sigstore.bundle.v0.3+json",
 		VerificationMaterial: &bundleVerificationMat{
 			Certificate: &bundleCert{
 				RawBytes: base64.StdEncoding.EncodeToString(certDER),
 			},
+			TlogEntries: []bundleTlogEntry{tlogEntry},
 		},
 		DSSEEnvelope: &dsseEnvelope{
 			Payload:     base64.StdEncoding.EncodeToString(payloadBytes),
@@ -183,9 +361,29 @@ func TestDetectManagedInstall(t *testing.T) {
 		t.Errorf("expected scoop managed install error, got: %v", err)
 	}
 
+	chocoExe := `C:\ProgramData\chocolatey\bin\pw.exe`
+	if err := detectManagedInstall(chocoExe); err == nil || !strings.Contains(err.Error(), "choco upgrade") {
+		t.Errorf("expected chocolatey managed install error, got: %v", err)
+	}
+
 	brewExe := `/opt/homebrew/Cellar/patchwork/1.0.0/bin/pw`
 	if err := detectManagedInstall(brewExe); err == nil || !strings.Contains(err.Error(), "brew upgrade") {
 		t.Errorf("expected brew managed install error, got: %v", err)
+	}
+
+	intelBrewExe := `/usr/local/Cellar/pw/0.3.3/bin/pw`
+	if err := detectManagedInstall(intelBrewExe); err == nil || !strings.Contains(err.Error(), "brew upgrade") {
+		t.Errorf("expected Intel macOS Cellar/pw brew managed install error, got: %v", err)
+	}
+
+	snapExe := `/snap/patchwork/12/bin/pw`
+	if err := detectManagedInstall(snapExe); err == nil || !strings.Contains(err.Error(), "snap refresh") {
+		t.Errorf("expected snap managed install error, got: %v", err)
+	}
+
+	nixExe := `/nix/store/abc123-pw-0.3.3/bin/pw`
+	if err := detectManagedInstall(nixExe); err == nil || !strings.Contains(err.Error(), "Nix") {
+		t.Errorf("expected Nix store install error, got: %v", err)
 	}
 
 	standaloneExe := `C:\Users\user\AppData\Local\Programs\Patchwork\bin\pw.exe`
@@ -1573,6 +1771,167 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 					t.Errorf("expected 0 HTTP requests on cold cache for %s, got %d", tc.name, hits.Load()-beforeHits)
 				}
 			})
+		}
+	})
+}
+
+func TestSelfUpdate_EmbeddedTrustedRoot(t *testing.T) {
+	trust, err := loadSigstoreTrustRoot(embeddedSigstoreTrustedRoot)
+	if err != nil {
+		t.Fatalf("failed to load embedded sigstore trusted root: %v", err)
+	}
+	if len(trust.rekorKeys) == 0 {
+		t.Fatal("expected embedded sigstore trusted root to contain Rekor keys")
+	}
+	if len(trust.fulcioIntermediateDERs) == 0 {
+		t.Fatal("expected embedded sigstore trusted root to contain Fulcio intermediates")
+	}
+}
+
+func TestSelfUpdate_GHTokenHostHeader(t *testing.T) {
+	payload := []byte("authenticated-binary-payload")
+	sum := sha256.Sum256(payload)
+	validHash := strings.ToUpper(hex.EncodeToString(sum[:]))
+
+	var seenHosts []string
+	var seenAuth []string
+	client := &http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenHosts = append(seenHosts, r.Host)
+			seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+			switch {
+			case strings.Contains(r.URL.Path, "/releases/latest"):
+				rel := ghRelease{
+					TagName: "v9.9.9",
+					Assets: []ghAsset{
+						{
+							Name:               "pw.exe",
+							BrowserDownloadURL: "https://github.com/karan-banwasi/Patchwork/releases/download/v9.9.9/pw.exe",
+							URL:                "https://api.github.com/repos/karan-banwasi/Patchwork/releases/assets/101",
+						},
+						{
+							Name:               "SHA256SUMS",
+							BrowserDownloadURL: "https://github.com/karan-banwasi/Patchwork/releases/download/v9.9.9/SHA256SUMS",
+							URL:                "https://api.github.com/repos/karan-banwasi/Patchwork/releases/assets/102",
+						},
+					},
+				}
+				b, _ := json.Marshal(rel)
+				return makeResponse(http.StatusOK, b), nil
+			case strings.HasSuffix(r.URL.Path, "/assets/102"):
+				return makeResponse(http.StatusOK, []byte(validHash+"  pw.exe\n")), nil
+			case strings.HasSuffix(r.URL.Path, "/assets/101"):
+				return makeResponse(http.StatusOK, payload), nil
+			default:
+				return makeResponse(http.StatusNotFound, []byte("not found")), nil
+			}
+		}),
+	}
+
+	t.Setenv("GH_TOKEN", "test-secret-token")
+	tmpDir := t.TempDir()
+	exePath := filepath.Join(tmpDir, "pw.exe")
+	if err := os.WriteFile(exePath, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err := performSelfUpdate(context.Background(), client, "https://api.github.com", "v1.0.0", "windows", "amd64", exePath, selfUpdateOptions{skipAttestation: true}, &out)
+	if err != nil {
+		t.Fatalf("performSelfUpdate with GH_TOKEN failed: %v", err)
+	}
+
+	for i, h := range seenHosts {
+		if h != "api.github.com" {
+			t.Errorf("request[%d] sent Host %q, want %q", i, h, "api.github.com")
+		}
+		if seenAuth[i] != "Bearer test-secret-token" {
+			t.Errorf("request[%d] Authorization = %q, want Bearer token", i, seenAuth[i])
+		}
+	}
+
+	t.Run("malformed asset API URL returns error without panic", func(t *testing.T) {
+		_, err := downloadAssetBytes(context.Background(), client, &ghAsset{
+			Name:               "SHA256SUMS",
+			BrowserDownloadURL: "https://github.com/karan-banwasi/Patchwork/releases/download/v9.9.9/SHA256SUMS",
+			URL:                "://bad-url",
+		}, "test-secret-token")
+		if err == nil {
+			t.Fatal("expected error for malformed asset API URL, got nil")
+		}
+	})
+}
+
+func TestSelfUpdate_DefaultClientHasNoGlobalTimeout(t *testing.T) {
+	c := defaultSelfUpdateHTTPClient()
+	if c.Timeout != 0 {
+		t.Fatalf("expected default self-update client Timeout == 0 (per-request context controls timeout), got %s", c.Timeout)
+	}
+}
+
+func TestSelfUpdate_MediumFixes(t *testing.T) {
+	t.Run("--skip-attestation warning goes to stderr not stdout", func(t *testing.T) {
+		const baseURL = "https://mock.github.test"
+		payload := []byte("new-binary-payload")
+		sum := sha256.Sum256(payload)
+		validHash := hex.EncodeToString(sum[:])
+
+		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/karan-banwasi/Patchwork/releases/latest":
+				rel := ghRelease{
+					TagName: "v9.9.9",
+					Assets: []ghAsset{
+						{Name: "pw-linux-amd64", BrowserDownloadURL: baseURL + "/dl/pw-linux-amd64"},
+						{Name: "SHA256SUMS", BrowserDownloadURL: baseURL + "/dl/SHA256SUMS"},
+					},
+				}
+				_ = json.NewEncoder(w).Encode(rel)
+			case "/dl/SHA256SUMS":
+				_, _ = fmt.Fprintf(w, "%s  pw-linux-amd64\n", validHash)
+			case "/dl/pw-linux-amd64":
+				_, _ = w.Write(payload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+
+		exePath := filepath.Join(t.TempDir(), "pw")
+		_ = os.WriteFile(exePath, []byte("old"), 0755)
+		var out, errOut bytes.Buffer
+		err := performSelfUpdate(context.Background(), client, baseURL, "v1.0.0", "linux", "amd64", exePath, selfUpdateOptions{skipAttestation: true}, &out, &errOut)
+		if err != nil {
+			t.Fatalf("performSelfUpdate failed: %v", err)
+		}
+		if strings.Contains(out.String(), "Skipping build provenance") {
+			t.Errorf("expected skip-attestation warning NOT on stdout, got stdout:\n%s", out.String())
+		}
+		if !strings.Contains(errOut.String(), "Skipping build provenance") {
+			t.Errorf("expected skip-attestation warning on stderr, got stderr:\n%s", errOut.String())
+		}
+	})
+
+	t.Run("shouldSuppressUpdateNotice suppresses config list, schedule run, and --bar", func(t *testing.T) {
+		origVer := version
+		version = "v1.0.0"
+		t.Cleanup(func() { version = origVer })
+		t.Setenv("PATCHWORK_OFFLINE", "")
+		t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+
+		for _, args := range [][]string{
+			{"config", "list"},
+			{"schedule", "run"},
+			{"schedule", "status", "--bar"},
+		} {
+			root := NewRootCmd()
+			sub, _, err := root.Find(args)
+			if err != nil {
+				t.Fatalf("Find(%v) failed: %v", args, err)
+			}
+			_ = sub.ParseFlags(args)
+			if !shouldSuppressUpdateNotice(sub) {
+				t.Errorf("expected shouldSuppressUpdateNotice=true for %v", args)
+			}
 		}
 	})
 }

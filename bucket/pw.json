@@ -6,14 +6,20 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.3/pw.exe",
-            "hash": "a54fa49697987508be30aab05e6f8814155afff29aae0e0b1d093508b59f38a6"
+            "hash": "a54fa49697987508be30aab05e6f8814155afff29aae0e0b1d093508b59f38a6",
+            "bin": "pw.exe"
         },
         "arm64": {
             "url": "https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.3/pw-arm64.exe",
-            "hash": "04b91a233c2393163cd2082008e37bd374935ccfe605ac9d52c442ad9cf51072"
+            "hash": "04b91a233c2393163cd2082008e37bd374935ccfe605ac9d52c442ad9cf51072",
+            "bin": [
+                [
+                    "pw-arm64.exe",
+                    "pw"
+                ]
+            ]
         }
     },
-    "bin": "pw.exe",
     "checkver": "github",
     "autoupdate": {
         "architecture": {

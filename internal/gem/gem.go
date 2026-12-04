@@ -15,11 +15,13 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*GemManager)(nil)
-	_ pm.Locator        = (*GemManager)(nil)
-	_ pm.Cleaner        = (*GemManager)(nil)
-	_ pm.BulkUpgrader   = (*GemManager)(nil)
-	_ pm.IOConfigurable = (*GemManager)(nil)
+	_ pm.Manager             = (*GemManager)(nil)
+	_ pm.Locator             = (*GemManager)(nil)
+	_ pm.Cleaner             = (*GemManager)(nil)
+	_ pm.BulkUpgrader        = (*GemManager)(nil)
+	_ pm.IOConfigurable      = (*GemManager)(nil)
+	_ pm.OfflineConfigurable = (*GemManager)(nil)
+	_ pm.NetworkDependent    = (*GemManager)(nil)
 )
 
 // GemManager implements the pm.Manager interface for RubyGems.
@@ -29,6 +31,7 @@ type GemManager struct {
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
+	offline bool
 }
 
 func NewGemManager() *GemManager {
@@ -37,6 +40,14 @@ func NewGemManager() *GemManager {
 		stdout: io.Discard,
 		stderr: io.Discard,
 	}
+}
+
+func (g *GemManager) SetOffline(offline bool) {
+	g.offline = offline
+}
+
+func (g *GemManager) RequiresNetwork() bool {
+	return true
 }
 
 func (g *GemManager) Name() string {
@@ -69,10 +80,8 @@ func (g *GemManager) Path() (string, error) {
 	if g.exePath != "" {
 		return g.exePath, nil
 	}
-	for _, name := range []string{"gem.cmd", "gem.bat", "gem"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"gem"}, []string{"gem.cmd", "gem.bat", "gem"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("gem executable not found")
 }
@@ -149,6 +158,9 @@ func (g *GemManager) UpgradePackages(ctx context.Context, ids []string) error {
 }
 
 func (g *GemManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if g.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := g.Path()
 	if err != nil {
 		return nil, err

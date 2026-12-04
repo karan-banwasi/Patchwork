@@ -134,14 +134,73 @@ verify_attestation() {
     return 0
 }
 
+validate_repo() {
+    repo_val="$1"
+    owner="${repo_val%%/*}"
+    name="${repo_val#*/}"
+    if [ "$owner" = "$repo_val" ] || [ -z "$owner" ] || [ -z "$name" ]; then
+        return 1
+    fi
+    case "$owner" in
+        .|..|*/*) return 1 ;;
+    esac
+    case "$name" in
+        .|..|*/*) return 1 ;;
+    esac
+    printf "%s" "$repo_val" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'
+}
+
+extract_asset_url() {
+    rel_json="$1"
+    asset_name="$2"
+    url=""
+    if command -v jq >/dev/null 2>&1; then
+        url="$(printf "%s" "$rel_json" | jq -r --arg name "$asset_name" '.assets[]? | select(.name == $name) | .browser_download_url // empty' 2>/dev/null | head -n 1 || true)"
+    fi
+    if [ -z "$url" ]; then
+        url="$(printf "%s\n" "$rel_json" \
+            | tr ',{}[]' '\n' \
+            | awk -v asset="/$asset_name" '
+                index($0, "\"browser_download_url\"") {
+                    line = $0
+                    sub(/.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", line)
+                    sub(/".*/, "", line)
+                    n = length(line)
+                    m = length(asset)
+                    if (n > m && substr(line, n - m + 1) == asset) {
+                        print line
+                        exit
+                    }
+                }
+            ' || true)"
+    fi
+    case "$url" in
+        https://*)
+            printf "%s\n" "$url"
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 # Parse options
 while [ $# -gt 0 ]; do
     case "$1" in
         -d|--install-dir)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                log_error "Error: $1 requires a directory argument."
+                exit 1
+            fi
             INSTALL_DIR="$2"
             shift 2
             ;;
         -r|--repo)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                log_error "Error: $1 requires a repository argument (owner/repo)."
+                exit 1
+            fi
             REPO="$2"
             shift 2
             ;;
@@ -169,6 +228,11 @@ done
 
 if [ "$FUNCTIONS_ONLY" -eq 1 ]; then
     return 0 2>/dev/null || exit 0
+fi
+
+if ! validate_repo "$REPO"; then
+    log_error "Invalid repository '$REPO'. Expected format: owner/repo."
+    exit 1
 fi
 
 if [ "$SKIP_ATTESTATION" -eq 1 ] && [ "$REQUIRE_ATTESTATION" -eq 1 ]; then
@@ -239,7 +303,7 @@ if [ "$DOWNLOADED" -eq 0 ]; then
     API_URL="https://api.github.com/repos/$REPO/releases/latest"
 
     if command -v curl >/dev/null 2>&1; then
-        REL_JSON=$(curl -fsSL ${AUTH_HEADER:+-H "$AUTH_HEADER"} "$API_URL")
+        REL_JSON=$(curl --proto '=https' --tlsv1.2 -fsSL ${AUTH_HEADER:+-H "$AUTH_HEADER"} "$API_URL")
     elif command -v wget >/dev/null 2>&1; then
         REL_JSON=$(wget -qO- ${AUTH_HEADER:+--header="$AUTH_HEADER"} "$API_URL")
     else
@@ -247,22 +311,22 @@ if [ "$DOWNLOADED" -eq 0 ]; then
         exit 1
     fi
 
-    # Extract browser download URLs
-    BIN_URL=$(printf "%s\n" "$REL_JSON" | grep -F "browser_download_url" | grep -F "$ASSET_NAME\"" | head -n 1 | cut -d '"' -f 4 || true)
-    SHA_URL=$(printf "%s\n" "$REL_JSON" | grep -F "browser_download_url" | grep -F "$SHA_SUMS_NAME\"" | head -n 1 | cut -d '"' -f 4 || true)
+    # Extract browser download URLs safely (works on minified and pretty-printed JSON)
+    BIN_URL=$(extract_asset_url "$REL_JSON" "$ASSET_NAME" || true)
+    SHA_URL=$(extract_asset_url "$REL_JSON" "$SHA_SUMS_NAME" || true)
 
     if [ -z "$BIN_URL" ] || [ -z "$SHA_URL" ]; then
-        log_error "Could not find assets '$ASSET_NAME' and '$SHA_SUMS_NAME' in latest release."
+        log_error "Could not find valid HTTPS assets '$ASSET_NAME' and '$SHA_SUMS_NAME' in latest release."
         exit 1
     fi
 
     log_info "Downloading $ASSET_NAME and $SHA_SUMS_NAME..."
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "$BIN_URL" -o "$TMP_DIR/$ASSET_NAME"
-        curl -fsSL "$SHA_URL" -o "$TMP_DIR/$SHA_SUMS_NAME"
+        curl --proto '=https' --tlsv1.2 -fsSL ${AUTH_HEADER:+-H "$AUTH_HEADER"} "$BIN_URL" -o "$TMP_DIR/$ASSET_NAME"
+        curl --proto '=https' --tlsv1.2 -fsSL ${AUTH_HEADER:+-H "$AUTH_HEADER"} "$SHA_URL" -o "$TMP_DIR/$SHA_SUMS_NAME"
     else
-        wget -qO "$TMP_DIR/$ASSET_NAME" "$BIN_URL"
-        wget -qO "$TMP_DIR/$SHA_SUMS_NAME" "$SHA_URL"
+        wget -qO "$TMP_DIR/$ASSET_NAME" ${AUTH_HEADER:+--header="$AUTH_HEADER"} "$BIN_URL"
+        wget -qO "$TMP_DIR/$SHA_SUMS_NAME" ${AUTH_HEADER:+--header="$AUTH_HEADER"} "$SHA_URL"
     fi
 fi
 

@@ -29,6 +29,7 @@ func (n *NpmManager) resolveExe() (string, error) {
 }
 
 type npmListJSON struct {
+	Error        json.RawMessage `json:"error"`
 	Dependencies map[string]struct {
 		Version string `json:"version"`
 	} `json:"dependencies"`
@@ -68,6 +69,9 @@ func parseNpmListJSON(output string) ([]pm.InstalledPackage, error) {
 	var parsed npmListJSON
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
 		return nil, fmt.Errorf("failed to parse npm list JSON: %w", err)
+	}
+	if len(parsed.Error) > 0 && string(parsed.Error) != "null" {
+		return nil, fmt.Errorf("npm list returned error: %s", strings.TrimSpace(string(parsed.Error)))
 	}
 
 	var pkgs []pm.InstalledPackage
@@ -119,7 +123,7 @@ func (n *NpmManager) InstallPackage(ctx context.Context, id, version string) err
 	if version != "" {
 		target = id + "@" + version
 	}
-	if err := runner.Run(ctx, exe, []string{"install", "-g", target}, n.stdin, stdout, stderr); err != nil {
+	if err := runner.Run(ctx, exe, []string{"install", "-g", "--", target}, n.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("npm install failed for %s: %w", id, err)
 	}
 	return nil

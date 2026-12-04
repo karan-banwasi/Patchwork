@@ -64,25 +64,13 @@ func (r *Registry) IsDisabled(name string) bool {
 	if r.disabledManagers[norm] {
 		return true
 	}
-	for _, m := range r.managers {
-		if strings.EqualFold(m.Name(), norm) {
-			if r.disabledManagers[strings.ToLower(m.Name())] {
-				return true
-			}
-			for _, a := range m.Aliases() {
-				if r.disabledManagers[strings.ToLower(a)] {
-					return true
-				}
-			}
+	if mgr, ok := r.GetManager(norm); ok {
+		if r.disabledManagers[strings.ToLower(mgr.Name())] {
+			return true
 		}
-		for _, a := range m.Aliases() {
-			if strings.EqualFold(a, norm) {
-				if r.disabledManagers[strings.ToLower(m.Name())] {
-					return true
-				}
-				if r.disabledManagers[strings.ToLower(a)] {
-					return true
-				}
+		for _, a := range mgr.Aliases() {
+			if r.disabledManagers[strings.ToLower(a)] {
+				return true
 			}
 		}
 	}
@@ -279,21 +267,37 @@ func (r *Registry) FetchUpdates(ctx context.Context, filter ...string) ([]Packag
 
 		go func(mgr Manager) {
 			timeout := r.ManagerTimeout(mgr)
-			cctx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
 
 			var refreshWarning error
 			if !r.SkipRefresh {
 				if refresher, ok := mgr.(Refresher); ok {
-					if refErr := refresher.Refresh(cctx); refErr != nil {
-						if errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+					refCtx, refCancel := context.WithTimeout(ctx, timeout)
+					refErr := refresher.Refresh(refCtx)
+					if refErr != nil {
+						if errors.Is(refCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 							refreshWarning = fmt.Errorf("[%s] refresh timed out after %s: %w", mgr.Name(), timeout, refErr)
 						} else {
 							refreshWarning = fmt.Errorf("[%s] refresh failed: %w", mgr.Name(), refErr)
 						}
 					}
+					refCancel()
 				}
 			}
+
+			if err := ctx.Err(); err != nil {
+				var warnings []error
+				if refreshWarning != nil {
+					warnings = []error{refreshWarning}
+				}
+				ch <- fetchResult{
+					warnings: warnings,
+					err:      fmt.Errorf("[%s] %w", mgr.Name(), err),
+				}
+				return
+			}
+
+			cctx, cancel := context.WithTimeout(ctx, timeout)
+			defer cancel()
 
 			var (
 				updates       []PackageUpdate

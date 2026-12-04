@@ -307,3 +307,66 @@ func TestImportCmd_DefaultPatchfileInCwd(t *testing.T) {
 		t.Errorf("expected summary table with Installed: 1, got:\n%s", stdout.String())
 	}
 }
+
+func TestImportCmd_DryRunSkipsUnavailableAndDeduplicatesRestoredPins(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("PATCHWORK_CONFIG", cfgPath)
+
+	npmMgr := &mockProfileManager{name: "npm", available: true}
+	unavailMgr := &mockProfileManager{name: "apt", available: false}
+	registryOverride = pm.NewRegistry(npmMgr, unavailMgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	dsl := `apt "curl"
+brew "git"
+npm "tsx"
+pin "npm:tsx" reason="hold"
+`
+	patchPath := filepath.Join(t.TempDir(), "Patchfile")
+	if err := os.WriteFile(patchPath, []byte(dsl), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run across unavailable/unknown OS managers exits 0 and reports skipped
+	var stdout bytes.Buffer
+	dryCmd := NewRootCmd()
+	dryCmd.SetOut(&stdout)
+	dryCmd.SetArgs([]string{"import", patchPath, "--dry-run", "--json"})
+	if err := dryCmd.Execute(); err != nil {
+		t.Fatalf("expected --dry-run on cross-OS Patchfile to succeed, got: %v", err)
+	}
+	var dryOut importJSONOutput
+	if err := json.Unmarshal(stdout.Bytes(), &dryOut); err != nil {
+		t.Fatal(err)
+	}
+	if dryOut.Summary.Failed != 0 || dryOut.Summary.Skipped != 2 || dryOut.Summary.DryRun != 1 {
+		t.Errorf("expected skipped=2, dry_run=1, failed=0, got %+v", dryOut.Summary)
+	}
+
+	// First import restores pin (PinsRestored=1); second identical import counts PinsRestored=0
+	stdout.Reset()
+	cmd1 := NewRootCmd()
+	cmd1.SetOut(&stdout)
+	cmd1.SetArgs([]string{"import", patchPath, "-m", "npm", "--json"})
+	if err := cmd1.Execute(); err != nil {
+		t.Fatalf("first import failed: %v", err)
+	}
+	var out1 importJSONOutput
+	_ = json.Unmarshal(stdout.Bytes(), &out1)
+	if out1.PinsRestored != 1 {
+		t.Errorf("expected first import PinsRestored=1, got %d", out1.PinsRestored)
+	}
+
+	stdout.Reset()
+	cmd2 := NewRootCmd()
+	cmd2.SetOut(&stdout)
+	cmd2.SetArgs([]string{"import", patchPath, "-m", "npm", "--json"})
+	if err := cmd2.Execute(); err != nil {
+		t.Fatalf("second import failed: %v", err)
+	}
+	var out2 importJSONOutput
+	_ = json.Unmarshal(stdout.Bytes(), &out2)
+	if out2.PinsRestored != 0 {
+		t.Errorf("expected second identical import PinsRestored=0, got %d", out2.PinsRestored)
+	}
+}

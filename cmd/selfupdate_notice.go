@@ -98,13 +98,21 @@ func shouldSuppressUpdateNotice(cmd *cobra.Command) bool {
 	if isEnvTruthy("PATCHWORK_OFFLINE") || isEnvTruthy("PATCHWORK_NO_UPDATE_CHECK") {
 		return true
 	}
-	if isBoolFlagSet(cmd, "json") || isBoolFlagSet(cmd, "quiet") || isBoolFlagSet(cmd, "offline") {
+	if isBoolFlagSet(cmd, "json") || isBoolFlagSet(cmd, "quiet") || isBoolFlagSet(cmd, "offline") || isBoolFlagSet(cmd, "bar") {
 		return true
 	}
 	for cur := cmd; cur != nil && cur.Parent() != nil; cur = cur.Parent() {
 		switch cur.Name() {
 		case "self-update", "update", "completion", "version", "help":
 			return true
+		case "list":
+			if cur.Parent() != nil && cur.Parent().Name() == "config" {
+				return true
+			}
+		case "run":
+			if cur.Parent() != nil && cur.Parent().Name() == "schedule" {
+				return true
+			}
 		}
 		if cur.CalledAs() == "update" {
 			return true

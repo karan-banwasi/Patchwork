@@ -261,11 +261,12 @@ go test ./internal/<manager> -update
 
 ## Step 6: Platform Gating and Registration
 
-Register your new manager in the CLI registry:
-- **Cross-platform managers (Windows, macOS, Linux, BSD/other)**: Register in `cmd/registry_common.go` inside `commonManagers()` (shared across platform builds).
+Register your new manager in the CLI registry and configuration metadata:
+- **Cross-platform managers (Windows, macOS, Linux, BSD/other)**: Register in `cmd/registry_common.go` inside `crossPlatformManagers()` (shared across platform builds).
 - **Windows-only managers**: Register in `cmd/registry_windows.go` inside `defaultManagers()`.
 - **macOS-only or Darwin+Linux managers (e.g. `brew`, `mas`)**: Register in `cmd/registry_darwin.go` (`mas`, `brew`) and `cmd/registry_linux.go` (`brew`, APT, DNF, Pacman, Zypper, Flatpak, Snap).
 - **Other Unix platforms**: Register platform-appropriate managers in `cmd/registry_other.go` (using `//go:build !windows && !darwin && !linux`).
+- **Configuration Validation & Changelogs**: Add the manager name and any aliases to `knownManagers` in `internal/config/config.go` (so `pw config set disabled_managers` accepts it), and add deterministic release URL lookup in `ChangelogURL` (`internal/upgrade/changelog.go`) if supported.
 
 ---
 
@@ -281,5 +282,6 @@ If the manager's ecosystem uses specialized version rules (e.g., Debian epoch/re
 - [ ] No direct `fmt.Print*` or `os.Stdout`/`os.Stderr` calls in `internal/<manager>/` (except in tests).
 - [ ] Golden fixture tests pass with `go test -count=1 ./internal/<manager>`.
 - [ ] Full project test suite passes with `go test -count=1 ./...`.
+- [ ] If CLI help text or flags changed, regenerate CLI reference docs via `go test ./cmd -run TestCLIDocumentationUpToDate -update`.
 - [ ] Cross-platform compilation succeeds for Linux, macOS, and Windows.
 - [ ] Documentation updated (`README.md`, `ARCHITECTURE.md`).

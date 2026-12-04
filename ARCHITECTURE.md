@@ -133,7 +133,7 @@ Package upgrading is structured as a multi-stage pipeline in `internal/upgrade/`
 4. **Changelog Preview & Dry-Run Simulation (`RenderChangelogPreview`, `plan.DryRunSummary`)**: When `--changelog` is set, displays release or package registry URLs before proceeding. If `--dry-run` is requested, renders the execution plan and predicted operations without invoking any system upgrade commands.
 5. **Execution Engine (`Executor.Execute`)**:
    - Sanitizes each package identifier using `mgr.ValidateID()`.
-   - Coordinates parallel per-manager execution bounded by `SetConcurrency` (`-j` / `--concurrency`).
+   - Coordinates parallel per-manager execution bounded by `Executor.Concurrency` (`-j` / `--concurrency`).
    - Attempts batched execution via `DetailedBulkUpgrader` if implemented.
    - Falls back to `BulkUpgrader` or sequential single-package execution (`UpgradePackage`).
    - Tracks per-package durations, generates an `upgrade.Summary`, and persists outcomes to upgrade history (`internal/history`).
@@ -150,7 +150,7 @@ To ensure reliability, testability, and security:
   }
   ```
 - The production implementation (`pm.ExecRunner`) delegates to `os/exec.CommandContext` with parameterized argument slices, preventing shell-injection attacks.
-- Mock runners (`MockRunner` / `RecorderRunner`) allow unit tests to simulate command output, exit codes, and network latency without executing real system utilities.
+- Mock `pm.Runner` test doubles allow unit tests to simulate command output, exit codes, and network latency without executing real system utilities.
 - Output leak enforcement: internal packages strictly direct command output to assigned buffers or writers, guaranteeing that machine-readable outputs (`--json`) are never corrupted by unexpected stdout/stderr noise.
 
 ---
@@ -158,7 +158,7 @@ To ensure reliability, testability, and security:
 ## 7. Version Comparison Engine (`internal/version`)
 
 Package ecosystems follow varied versioning standards. The engine in `internal/version/version.go` provides ecosystem-aware semver comparison:
-- **Ecosystem Gating**: Normalizes versions according to ecosystem rules (`"uv"` / `"npm"` / `"brew"` / `"winget"` / `"choco"`).
+- **Ecosystem Gating**: Normalizes versions according to ecosystem rules across supported managers (including `apt`, `dnf`, `zypper`, `pacman`, `uv`, `pipx`, `npm`, `brew`, `winget`, `choco`, `gem`, and others).
 - **PEP 440 Pre-Release Ordering**: Python/uv version strings evaluate pre-releases with appropriate weights:
   $$\texttt{dev} < \texttt{alpha} < \texttt{beta} < \texttt{preview} < \texttt{rc} < \texttt{final} < \texttt{post}$$
 - **Epoch & Revision Support**: Handles Debian/Brew style epochs (`1:2.0`) and revisions (`_1`), as well as Python epochs (`1!2.0`).
@@ -182,10 +182,10 @@ The configuration subsystem in `internal/config/config.go` manages pinned packag
 
 ## 9. HTTP Client Infrastructure (`internal/httputil`)
 
-Network communication (self-update checks, release downloads, and HTTP-backed package registry queries in `bun`, `cargo`, `dotnet`, `pipx`, `uv`, and `vscode`) routes through `internal/httputil`:
+Network communication (self-update checks, release downloads, and HTTP-backed package registry queries in `bun`, `cargo`, `pipx`, `uv`, and `vscode`) routes through `internal/httputil`:
 - **Exponential Backoff**: Automatic retries with jitter for transient HTTP 5xx errors or network timeouts (covering `GET`, `HEAD`, `OPTIONS`, and `POST` requests with `GetBody` configured).
 - **Proxy Support**: Honors standard `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` environment variables.
-- **User-Agent Stamping**: Identifies requests cleanly with `httputil.DefaultUserAgent` and application version metadata.
+- **User-Agent Stamping**: Identifies requests cleanly with `httputil.DefaultUserAgent` (`"Patchwork-CLI"`).
 - **Offline Gating**: Explicitly checks `--offline` (`httputil.SetClientOffline`) or `PATCHWORK_OFFLINE` to immediately return `httputil.ErrOffline` without attempting network round-trips.
 - **Shared PyPI Metadata Client**: Provides `FetchPyPILatestVersion` for Python tool drivers (`uv`, `pipx`).
 
@@ -193,8 +193,8 @@ Network communication (self-update checks, release downloads, and HTTP-backed pa
 
 ## 10. History, Profiles, Scheduling & Atomic Persistence
 
-- **Atomic File Writes (`config.WriteAtomic`)**: All persistent writes (configuration, update caches, history logs, schedule state/units) write to a sibling temporary file, flush via `Sync()`, apply restrictive permissions, and atomically rename into place.
-- **Upgrade History & Rollback (`internal/history`)**: Records structured per-run package version transitions so `pw history` can inspect past runs and `pw rollback` can revert packages via `pm.Rollbackable`.
+- **Atomic File Writes (`config.WriteAtomic`)**: Configuration, update caches, and schedule state/units write to a sibling temporary file, flush via `Sync()`, apply restrictive permissions, and atomically rename into place.
+- **Upgrade History & Rollback (`internal/history`)**: Appends structured per-run package version transitions to a JSONL log via `os.OpenFile` (`O_APPEND`) and `Sync()` so `pw history` can inspect past runs and `pw rollback` can revert packages via `pm.Rollbackable`.
 - **Machine Profiles (`internal/profile`)**: Parses and emits portable `Patchfile` DSL and JSON machine snapshots across `pm.Lister` and `pm.Installer` drivers (`pw export`, `pw import`).
 - **Scheduled Background Checks (`internal/schedule`)**: Generates and manages OS user-level background tasks (Windows Task Scheduler, macOS `launchd`, Linux `systemd --user`/`crontab`) and desktop notifications (`pw schedule`).
 

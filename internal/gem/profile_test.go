@@ -75,3 +75,11 @@ func TestGem_InstallPackage(t *testing.T) {
 		t.Error("expected error for flag injection in version")
 	}
 }
+
+func TestGem_ListInstalledStripsPlatformSuffix(t *testing.T) {
+	out := "\n*** LOCAL GEMS ***\n\nnokogiri (1.16.2 arm64-darwin, 1.15.4 x86_64-darwin)\n"
+	pkgs := parseGemList(out)
+	if len(pkgs) != 1 || pkgs[0].Version != "1.16.2" {
+		t.Fatalf("expected version 1.16.2 without platform suffix, got %+v", pkgs)
+	}
+}

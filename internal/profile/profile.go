@@ -5,12 +5,37 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
+
+var patchfileManagerRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+
+func validateProfileID(id string) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("invalid package id %q: empty identifier", id)
+	}
+	if strings.HasPrefix(id, "-") {
+		return fmt.Errorf("invalid package id %q: must not start with '-'", id)
+	}
+	if strings.Contains(id, "..") {
+		return fmt.Errorf("invalid package id %q: path traversal sequence not allowed", id)
+	}
+	for _, r := range id {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid package id %q: contains control character", id)
+		}
+		if r >= 0x2018 && r <= 0x201F {
+			return fmt.Errorf("invalid package id %q: contains quote character", id)
+		}
+	}
+	return nil
+}
 
 // SchemaVersion is the current machine-readable profile schema version.
 const SchemaVersion = "1.0.0"
@@ -41,7 +66,7 @@ func FormatPatchfile(p Profile) string {
 
 	for _, pkg := range p.Packages {
 		mgr := strings.ToLower(strings.TrimSpace(pkg.Manager))
-		if mgr == "" || pkg.ID == "" {
+		if mgr == "" || pkg.ID == "" || !patchfileManagerRe.MatchString(mgr) {
 			continue
 		}
 		b.WriteString(mgr)
@@ -106,6 +131,8 @@ func MarshalJSON(p Profile) ([]byte, error) {
 
 // ParsePatchfile parses either JSON (when trimmed input starts with '{') or the Patchfile DSL.
 func ParsePatchfile(data []byte) (Profile, error) {
+	// Strip UTF-8 BOM before JSON/DSL detection.
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
 		return Profile{
@@ -136,11 +163,20 @@ func parseProfileJSON(data []byte) (Profile, error) {
 		if p.Packages[i].Manager == "" || p.Packages[i].ID == "" {
 			return Profile{}, fmt.Errorf("profile package at index %d is missing manager or id", i)
 		}
+		if err := validateProfileID(p.Packages[i].ID); err != nil {
+			return Profile{}, fmt.Errorf("profile package at index %d: %w", i, err)
+		}
+		if err := pm.ValidateOptionalVersion(p.Packages[i].Version); err != nil {
+			return Profile{}, fmt.Errorf("profile package at index %d: %w", i, err)
+		}
 	}
 	for i := range p.Pins {
 		normalizeParsedPin(&p.Pins[i])
 		if p.Pins[i].ID == "" {
 			return Profile{}, fmt.Errorf("profile pin at index %d is missing id", i)
+		}
+		if err := validateProfileID(p.Pins[i].ID); err != nil {
+			return Profile{}, fmt.Errorf("profile pin at index %d: %w", i, err)
 		}
 	}
 	if p.Packages == nil {
@@ -154,8 +190,11 @@ func normalizeParsedPin(pin *config.PinEntry) {
 	pin.ID = strings.TrimSpace(pin.ID)
 	if pin.Manager == "" {
 		if idx := strings.IndexByte(pin.ID, ':'); idx > 0 && idx < len(pin.ID)-1 {
-			pin.Manager = strings.ToLower(strings.TrimSpace(pin.ID[:idx]))
-			pin.ID = strings.TrimSpace(pin.ID[idx+1:])
+			prefix := strings.ToLower(strings.TrimSpace(pin.ID[:idx]))
+			if config.IsKnownManager(prefix) {
+				pin.Manager = prefix
+				pin.ID = strings.TrimSpace(pin.ID[idx+1:])
+			}
 		}
 	}
 }
@@ -290,6 +329,9 @@ func parseDSLLine(line string, lineNum int, p *Profile) error {
 		if pin.ID == "" {
 			return fmt.Errorf("line %d: pin identifier cannot be empty", lineNum)
 		}
+		if err := validateProfileID(pin.ID); err != nil {
+			return fmt.Errorf("line %d: %w", lineNum, err)
+		}
 		p.Pins = append(p.Pins, pin)
 		return nil
 	}
@@ -300,6 +342,13 @@ func parseDSLLine(line string, lineNum int, p *Profile) error {
 		default:
 			return fmt.Errorf("line %d: unknown package attribute %q", lineNum, k)
 		}
+	}
+
+	if err := validateProfileID(target); err != nil {
+		return fmt.Errorf("line %d: %w", lineNum, err)
+	}
+	if err := pm.ValidateOptionalVersion(attrs["version"]); err != nil {
+		return fmt.Errorf("line %d: %w", lineNum, err)
 	}
 
 	p.Packages = append(p.Packages, ProfilePackage{

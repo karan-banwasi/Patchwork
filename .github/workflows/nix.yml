@@ -122,3 +122,7 @@ jobs:
           GO_OUT=$(nix develop --command go version 2>&1)
           echo "$GO_OUT"
           echo "$GO_OUT" | grep -F "$EXPECTED_GO_VERSION"
+
+      - name: Run CLI and Script Tests in Nix DevShell
+        run: |
+          nix develop --command sh -c 'PATCHWORK_CONFIG=/tmp/patchwork-nonexistent-config.json go test ./cmd/...'

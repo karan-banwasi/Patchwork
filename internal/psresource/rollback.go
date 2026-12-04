@@ -43,9 +43,9 @@ func (p *PSResourceManager) RollbackPackage(ctx context.Context, id, targetVersi
 		stderr = io.Discard
 	}
 
-	scriptBlock := "& { param([string]$n, [string]$v) Install-PSResource -Name $n -Version $v -Reinstall -Confirm:$false }"
+	scriptBlock := "& { param([string]$n, [string]$v) $ErrorActionPreference = 'Stop'; try { Install-PSResource -Name $n -Version $v -Reinstall -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	if p.TrustRepository {
-		scriptBlock = "& { param([string]$n, [string]$v) Install-PSResource -Name $n -Version $v -Reinstall -TrustRepository -Confirm:$false }"
+		scriptBlock = "& { param([string]$n, [string]$v) $ErrorActionPreference = 'Stop'; try { Install-PSResource -Name $n -Version $v -Reinstall -TrustRepository -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	}
 
 	var stderrBuf bytes.Buffer

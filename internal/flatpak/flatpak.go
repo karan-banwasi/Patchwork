@@ -163,23 +163,68 @@ func (f *FlatpakManager) UpgradePackages(ctx context.Context, ids []string) erro
 
 func (f *FlatpakManager) queryInstalledApps(ctx context.Context, exe string, runner pm.Runner) map[string]string {
 	var stdout, stderr bytes.Buffer
-	if err := runner.Run(ctx, exe, []string{"list", "--app", "--columns=application,version"}, nil, &stdout, &stderr); err != nil {
+	if err := runner.Run(ctx, exe, []string{"list", "--columns=application,version"}, nil, &stdout, &stderr); err != nil {
 		return nil
 	}
 	installed := make(map[string]string)
 	lines := strings.Split(stdout.String(), "\n")
-	for _, line := range lines {
-		parts := strings.Split(strings.TrimSpace(line), "\t")
-		if len(parts) >= 2 {
-			installed[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+	for _, rawLine := range lines {
+		line := strings.TrimRight(rawLine, "\r\n")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if strings.Contains(line, "\t") {
+			parts := strings.Split(line, "\t")
+			if len(parts) >= 2 {
+				installed[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+			}
 		} else {
-			fields := strings.Fields(strings.TrimSpace(line))
+			fields := strings.Fields(line)
 			if len(fields) >= 2 {
 				installed[fields[0]] = fields[1]
 			}
 		}
 	}
 	return installed
+}
+
+func parseFlatpakColumnsRow(rawLine string) (appID, name, ver string, ok bool) {
+	line := strings.TrimRight(rawLine, "\r\n")
+	if strings.TrimSpace(line) == "" {
+		return "", "", "", false
+	}
+	if strings.Contains(line, "\t") {
+		parts := strings.Split(line, "\t")
+		if len(parts) >= 3 {
+			appID = strings.TrimSpace(parts[0])
+			name = strings.TrimSpace(parts[1])
+			ver = strings.TrimSpace(parts[2])
+		} else if len(parts) == 2 {
+			appID = strings.TrimSpace(parts[0])
+			name = appID
+			ver = strings.TrimSpace(parts[1])
+		}
+	} else {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 {
+			appID = fields[0]
+			last := fields[len(fields)-1]
+			if len(last) > 0 && last[0] >= '0' && last[0] <= '9' {
+				name = strings.Join(fields[1:len(fields)-1], " ")
+				ver = last
+			} else {
+				name = strings.Join(fields[1:], " ")
+			}
+		} else if len(fields) == 2 {
+			appID = fields[0]
+			name = fields[0]
+			ver = fields[1]
+		}
+	}
+	if name == "" {
+		name = appID
+	}
+	return appID, name, ver, appID != ""
 }
 
 func (f *FlatpakManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
@@ -209,43 +254,14 @@ func parseFlatpakUpdates(output string, installedMap map[string]string) ([]pm.Pa
 	var updates []pm.PackageUpdate
 	lines := strings.Split(output, "\n")
 	for _, rawLine := range lines {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-
-		var appID, name, availVer string
-		if strings.Contains(line, "\t") {
-			parts := strings.Split(line, "\t")
-			if len(parts) >= 3 {
-				appID = strings.TrimSpace(parts[0])
-				name = strings.TrimSpace(parts[1])
-				availVer = strings.TrimSpace(parts[2])
-			} else if len(parts) == 2 {
-				appID = strings.TrimSpace(parts[0])
-				name = appID
-				availVer = strings.TrimSpace(parts[1])
-			}
-		} else {
-			fields := strings.Fields(line)
-			if len(fields) >= 3 {
-				appID = fields[0]
-				name = fields[1]
-				availVer = fields[2]
-			} else if len(fields) == 2 {
-				appID = fields[0]
-				name = fields[0]
-				availVer = fields[1]
-			}
-		}
-
-		if appID == "" || pm.ValidateFlatpakID(appID) != nil {
+		appID, name, availVer, ok := parseFlatpakColumnsRow(rawLine)
+		if !ok || pm.ValidateFlatpakID(appID) != nil {
 			continue
 		}
 
 		curVer := "unknown"
 		if installedMap != nil {
-			if v, ok := installedMap[appID]; ok {
+			if v, exists := installedMap[appID]; exists {
 				curVer = v
 			}
 		}

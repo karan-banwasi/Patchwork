@@ -17,10 +17,12 @@ import (
 )
 
 type importOptions struct {
-	manager      string
-	dryRun       bool
-	skipExisting bool
-	json         bool
+	manager          string
+	dryRun           bool
+	skipExisting     bool
+	json             bool
+	acceptAgreements bool
+	trustRepository  bool
 }
 
 type importResultItem struct {
@@ -49,7 +51,8 @@ type importJSONOutput struct {
 
 func newImportCmd() *cobra.Command {
 	opts := importOptions{
-		skipExisting: true,
+		skipExisting:     true,
+		acceptAgreements: true,
 	}
 
 	cmd := &cobra.Command{
@@ -85,12 +88,32 @@ func newImportCmd() *cobra.Command {
 				return fmt.Errorf("failed to parse profile %q: %w", inputPath, err)
 			}
 
-			registry := getDefaultRegistry()
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
+			if cfg != nil {
+				if !cmd.Flags().Changed("accept-agreements") {
+					if cfg.Defaults.AcceptAgreements != nil {
+						opts.acceptAgreements = *cfg.Defaults.AcceptAgreements
+					} else if cfg.AcceptAgreements != nil {
+						opts.acceptAgreements = *cfg.AcceptAgreements
+					}
+				}
+				if !cmd.Flags().Changed("trust-repository") && cfg.Defaults.TrustRepository != nil {
+					opts.trustRepository = *cfg.Defaults.TrustRepository
+				}
+			}
+
 			execOut := out
 			if opts.json {
 				execOut = io.Discard
 			}
 			configureRegistryIO(registry, cmd.InOrStdin(), execOut, errOut)
+			registry.ConfigureOptions(pm.UpgradeOptions{
+				AcceptAgreements: opts.acceptAgreements,
+				TrustRepository:  opts.trustRepository,
+			})
 
 			var targetMgrName string
 			if opts.manager != "" {
@@ -129,6 +152,9 @@ func newImportCmd() *cobra.Command {
 			if opts.skipExisting {
 				checkedMgrs := make(map[string]bool)
 				for _, pkg := range packages {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
 					mgr, exists := registry.GetManager(pkg.Manager)
 					if !exists {
 						continue
@@ -173,7 +199,7 @@ func newImportCmd() *cobra.Command {
 						return fmt.Errorf("failed to load configuration to restore pins: %w", err)
 					}
 					for _, pin := range pins {
-						if cfg.AddPinEntry(pin) {
+						if !hasExactPinEntry(cfg, pin) && cfg.AddPinEntry(pin) {
 							pinsRestored++
 						}
 					}
@@ -194,16 +220,30 @@ func newImportCmd() *cobra.Command {
 			)
 
 			for _, pkg := range packages {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
 				mgr, exists := registry.GetManager(pkg.Manager)
 				if !exists {
-					failedCount++
-					results = append(results, importResultItem{
-						Manager: pkg.Manager,
-						ID:      pkg.ID,
-						Version: pkg.Version,
-						Status:  "failed",
-						Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
-					})
+					if opts.dryRun {
+						skippedCount++
+						results = append(results, importResultItem{
+							Manager: pkg.Manager,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "skipped",
+							Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
+						})
+					} else {
+						failedCount++
+						results = append(results, importResultItem{
+							Manager: pkg.Manager,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "failed",
+							Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
+						})
+					}
 					continue
 				}
 
@@ -220,14 +260,25 @@ func newImportCmd() *cobra.Command {
 					continue
 				}
 				if !mgr.IsAvailable(ctx) {
-					failedCount++
-					results = append(results, importResultItem{
-						Manager: canonName,
-						ID:      pkg.ID,
-						Version: pkg.Version,
-						Status:  "failed",
-						Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
-					})
+					if opts.dryRun {
+						skippedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "skipped",
+							Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
+						})
+					} else {
+						failedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "failed",
+							Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
+						})
+					}
 					continue
 				}
 
@@ -329,6 +380,8 @@ func newImportCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Preview packages and pins that would be imported without modifying the system")
 	cmd.Flags().BoolVar(&opts.skipExisting, "skip-existing", true, "Skip packages that are already installed")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "Output import results as JSON")
+	cmd.Flags().BoolVar(&opts.acceptAgreements, "accept-agreements", true, "Automatically accept winget source and package license agreements")
+	cmd.Flags().BoolVar(&opts.trustRepository, "trust-repository", false, "Pass -TrustRepository when installing PowerShell PSResource modules")
 	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)
 
 	return cmd
@@ -394,4 +447,28 @@ func renderImportSummary(out io.Writer, results []importResultItem, pinsRestored
 		fmt.Fprintf(out, "\nTotal: %d | Installed: %d | Skipped: %d | Failed: %d | Pins restored: %d\n",
 			len(results), installed, skipped, failed, pinsRestored)
 	}
+}
+
+func hasExactPinEntry(cfg *config.Config, target config.PinEntry) bool {
+	if cfg == nil {
+		return false
+	}
+	targetMgr := strings.ToLower(strings.TrimSpace(target.Manager))
+	targetID := strings.TrimSpace(target.ID)
+	for _, p := range cfg.Pins {
+		if !strings.EqualFold(strings.TrimSpace(p.Manager), targetMgr) || !strings.EqualFold(strings.TrimSpace(p.ID), targetID) {
+			continue
+		}
+		if p.Version != target.Version || p.Reason != target.Reason {
+			continue
+		}
+		if (p.ExpiresAt == nil) != (target.ExpiresAt == nil) {
+			continue
+		}
+		if p.ExpiresAt != nil && !p.ExpiresAt.Equal(*target.ExpiresAt) {
+			continue
+		}
+		return true
+	}
+	return false
 }

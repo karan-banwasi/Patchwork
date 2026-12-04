@@ -42,40 +42,9 @@ func (f *FlatpakManager) ListInstalled(ctx context.Context) ([]pm.InstalledPacka
 func parseFlatpakInstalled(output string) []pm.InstalledPackage {
 	var pkgs []pm.InstalledPackage
 	for _, rawLine := range strings.Split(output, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
+		appID, name, ver, ok := parseFlatpakColumnsRow(rawLine)
+		if !ok || pm.ValidateFlatpakID(appID) != nil {
 			continue
-		}
-		var appID, name, ver string
-		if strings.Contains(line, "\t") {
-			parts := strings.Split(line, "\t")
-			if len(parts) >= 3 {
-				appID = strings.TrimSpace(parts[0])
-				name = strings.TrimSpace(parts[1])
-				ver = strings.TrimSpace(parts[2])
-			} else if len(parts) == 2 {
-				appID = strings.TrimSpace(parts[0])
-				name = appID
-				ver = strings.TrimSpace(parts[1])
-			}
-		} else {
-			fields := strings.Fields(line)
-			if len(fields) >= 3 {
-				appID = fields[0]
-				name = fields[1]
-				ver = fields[2]
-			} else if len(fields) == 2 {
-				appID = fields[0]
-				name = appID
-				ver = fields[1]
-			}
-		}
-
-		if appID == "" || pm.ValidateFlatpakID(appID) != nil {
-			continue
-		}
-		if name == "" {
-			name = appID
 		}
 		pkgs = append(pkgs, pm.InstalledPackage{
 			Name:        name,

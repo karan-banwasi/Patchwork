@@ -15,7 +15,7 @@ All contributors and participants in the Patchwork project are expected to adher
 ## Getting Started
 
 ### Prerequisites
-- **Go**: Version `1.22+` (or `1.27.4` matching `go.mod`).
+- **Go**: Version `1.27.4+` (matching `go.mod`).
 - **Git**: Installed and configured.
 - **Operating System**: Windows, macOS, or Linux.
 - **Optional Tools**:

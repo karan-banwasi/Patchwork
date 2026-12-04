@@ -234,11 +234,16 @@ func TestBrewManager_UpgradePackages(t *testing.T) {
 
 func TestBrewManager_Refresh(t *testing.T) {
 	var invokedArgs []string
+	var sawNilStdin bool
+	var outBuf, errBuf bytes.Buffer
 	mgr := NewBrewManager()
 	mgr.exePath = "brew"
+	mgr.SetIO(strings.NewReader("ignored"), &outBuf, &errBuf)
 	mgr.runner = &mockRunner{
 		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 			invokedArgs = args
+			sawNilStdin = stdin == nil
+			_, _ = stdout.Write([]byte("Updated 1 tap.\n"))
 			return nil
 		},
 	}
@@ -248,6 +253,22 @@ func TestBrewManager_Refresh(t *testing.T) {
 	}
 	if len(invokedArgs) != 1 || invokedArgs[0] != "update" {
 		t.Errorf("unexpected args for update: %v", invokedArgs)
+	}
+	if !sawNilStdin {
+		t.Errorf("expected nil stdin on Refresh")
+	}
+	if outBuf.Len() != 0 {
+		t.Errorf("expected Refresh not to write to mgr.stdout, got %q", outBuf.String())
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("brew update network error"))
+			return errors.New("exit status 1")
+		},
+	}
+	if err := mgr.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "brew update network error") {
+		t.Errorf("expected Refresh error to include stderr, got: %v", err)
 	}
 }
 
@@ -296,5 +317,35 @@ func TestBrewManager_RunnerError(t *testing.T) {
 
 	if err := mgr.UpgradePackage(context.Background(), "wget"); err == nil {
 		t.Fatalf("expected error from runner")
+	}
+}
+
+func TestParseBrewOutdatedJSON_FormulaCaskNameCollision(t *testing.T) {
+	jsonInput := `{
+  "formulae": [
+    {"name": "emacs", "installed_versions": ["29.3"], "current_version": "29.4", "pinned": false}
+  ],
+  "casks": [
+    {"token": "emacs", "name": ["Emacs"], "installed_versions": ["29.3"], "current_version": "29.4", "pinned": false}
+  ]
+}`
+	updates, err := parseBrewOutdatedJSON(jsonInput)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(updates) != 2 {
+		t.Fatalf("expected both formula and disambiguated cask, got %+v", updates)
+	}
+	var gotFormula, gotCask bool
+	for _, u := range updates {
+		if u.Source == "homebrew" && u.Id == "emacs" {
+			gotFormula = true
+		}
+		if u.Source == "cask" && u.Id == "homebrew/cask/emacs" {
+			gotCask = true
+		}
+	}
+	if !gotFormula || !gotCask {
+		t.Errorf("expected formula id=emacs and cask id=homebrew/cask/emacs, got %+v", updates)
 	}
 }

@@ -35,6 +35,7 @@ type Entry struct {
 	SchemaVersion string    `json:"schema_version"`
 	RunID         string    `json:"run_id"`
 	Timestamp     time.Time `json:"timestamp"`
+	Mode          string    `json:"mode,omitempty"`
 	ManagerFilter string    `json:"manager_filter,omitempty"`
 	Items         []Item    `json:"items"`
 	Succeeded     int       `json:"succeeded"`
@@ -106,6 +107,9 @@ func Append(entry Entry) error {
 
 	if _, err := f.Write(line); err != nil {
 		return fmt.Errorf("write history entry: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return fmt.Errorf("sync history file: %w", err)
 	}
 	return nil
 }
@@ -186,8 +190,14 @@ func FindLatestForPackage(manager, id string) (*Item, *Entry, error) {
 		return nil, nil, err
 	}
 
+	var fallbackItem *Item
+	var fallbackEntry *Entry
+
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
+		if strings.EqualFold(entry.Mode, "rollback") {
+			continue
+		}
 		// Prefer exact ID match before Name fallback within the same run.
 		for _, matchByName := range []bool{false, true} {
 			for j := range entry.Items {
@@ -205,12 +215,21 @@ func FindLatestForPackage(manager, id string) (*Item, *Entry, error) {
 				if matched {
 					itemCopy := item
 					entryCopy := entry
-					return &itemCopy, &entryCopy, nil
+					if strings.TrimSpace(item.FromVersion) != "" {
+						return &itemCopy, &entryCopy, nil
+					}
+					if fallbackItem == nil {
+						fallbackItem = &itemCopy
+						fallbackEntry = &entryCopy
+					}
 				}
 			}
 		}
 	}
 
+	if fallbackItem != nil {
+		return fallbackItem, fallbackEntry, nil
+	}
 	return nil, nil, nil
 }
 

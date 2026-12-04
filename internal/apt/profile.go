@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -31,11 +30,9 @@ func (a *AptManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, 
 		runner = pm.ExecRunner{}
 	}
 
-	listExe := exe
-	if strings.HasSuffix(listExe, "apt-get") {
-		if p, err := exec.LookPath("apt"); err == nil {
-			listExe = p
-		}
+	listExe, err := resolveAptListExe(exe, runner)
+	if err != nil {
+		return nil, err
 	}
 
 	var stdout, stderr bytes.Buffer

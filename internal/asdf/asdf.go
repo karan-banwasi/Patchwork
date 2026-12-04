@@ -17,11 +17,13 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*AsdfManager)(nil)
-	_ pm.Locator        = (*AsdfManager)(nil)
-	_ pm.Refresher      = (*AsdfManager)(nil)
-	_ pm.WarningFetcher = (*AsdfManager)(nil)
-	_ pm.IOConfigurable = (*AsdfManager)(nil)
+	_ pm.Manager             = (*AsdfManager)(nil)
+	_ pm.Locator             = (*AsdfManager)(nil)
+	_ pm.Refresher           = (*AsdfManager)(nil)
+	_ pm.WarningFetcher      = (*AsdfManager)(nil)
+	_ pm.IOConfigurable      = (*AsdfManager)(nil)
+	_ pm.OfflineConfigurable = (*AsdfManager)(nil)
+	_ pm.NetworkDependent    = (*AsdfManager)(nil)
 )
 
 // AsdfManager implements the pm.Manager interface for asdf tool version manager.
@@ -31,6 +33,7 @@ type AsdfManager struct {
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
+	offline bool
 }
 
 func NewAsdfManager() *AsdfManager {
@@ -39,6 +42,14 @@ func NewAsdfManager() *AsdfManager {
 		stdout: io.Discard,
 		stderr: io.Discard,
 	}
+}
+
+func (a *AsdfManager) SetOffline(offline bool) {
+	a.offline = offline
+}
+
+func (a *AsdfManager) RequiresNetwork() bool {
+	return true
 }
 
 func (a *AsdfManager) Name() string {
@@ -75,10 +86,8 @@ func (a *AsdfManager) Path() (string, error) {
 }
 
 func asdfPath() (string, error) {
-	for _, name := range []string{"asdf.bat", "asdf.cmd", "asdf"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"asdf"}, []string{"asdf.bat", "asdf.cmd", "asdf"}); err == nil {
+		return path, nil
 	}
 	if home := os.Getenv("HOME"); home != "" {
 		p := filepath.Join(home, ".asdf", "bin", "asdf")
@@ -119,7 +128,34 @@ func (a *AsdfManager) Refresh(ctx context.Context) error {
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	return runner.Run(ctx, exe, []string{"plugin", "update", "--all"}, a.stdin, a.stdout, a.stderr)
+	var errBuf bytes.Buffer
+	if err := runner.Run(ctx, exe, []string{"plugin", "update", "--all"}, nil, io.Discard, &errBuf); err != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
+}
+
+func activateVersion(ctx context.Context, runner pm.Runner, exe, id, ver string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if err := runner.Run(ctx, exe, []string{"set", "-u", id, ver}, stdin, stdout, stderr); err != nil {
+		// Fall back to `asdf global` for asdf <= 0.15
+		if globalErr := runner.Run(ctx, exe, []string{"global", id, ver}, stdin, stdout, stderr); globalErr != nil {
+			return fmt.Errorf("asdf set -u / global failed for %s %s: %w (fallback: %v)", id, ver, err, globalErr)
+		}
+	}
+	return nil
+}
+
+func resolveLatestAsdfVersion(ctx context.Context, runner pm.Runner, exe, id string) string {
+	var outBuf, errBuf bytes.Buffer
+	if err := runner.Run(ctx, exe, []string{"latest", id}, nil, &outBuf, &errBuf); err == nil {
+		if v := strings.TrimSpace(outBuf.String()); v != "" && !strings.HasPrefix(v, "-") {
+			return v
+		}
+	}
+	return "latest"
 }
 
 func (a *AsdfManager) UpgradePackage(ctx context.Context, id string) error {
@@ -143,10 +179,28 @@ func (a *AsdfManager) UpgradePackage(ctx context.Context, id string) error {
 		stderr = io.Discard
 	}
 
-	if err := runner.Run(ctx, exe, []string{"install", id, "latest"}, a.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("asdf install latest failed for %s: %w", id, err)
+	targetVer := resolveLatestAsdfVersion(ctx, runner, exe, id)
+	if err := runner.Run(ctx, exe, []string{"install", id, targetVer}, a.stdin, stdout, stderr); err != nil {
+		return fmt.Errorf("asdf install %s failed for %s: %w", targetVer, id, err)
+	}
+	if err := activateVersion(ctx, runner, exe, id, targetVer, a.stdin, stdout, stderr); err != nil {
+		return err
 	}
 	return nil
+}
+
+func isUnsetOrHeaderAsdfRow(id, ver string) bool {
+	if strings.EqualFold(id, "Name") && strings.EqualFold(ver, "Version") {
+		return true
+	}
+	if strings.HasPrefix(ver, "_") {
+		return true
+	}
+	switch strings.ToLower(ver) {
+	case "", "system", "no", "none", "version":
+		return true
+	}
+	return false
 }
 
 func parseAsdfCurrent(output string) ([]pm.PackageUpdate, error) {
@@ -165,6 +219,12 @@ func parseAsdfCurrent(output string) ([]pm.PackageUpdate, error) {
 
 		id := fields[0]
 		ver := fields[1]
+		if isUnsetOrHeaderAsdfRow(id, ver) {
+			continue
+		}
+		if len(fields) >= 4 && strings.EqualFold(fields[3], "false") {
+			continue
+		}
 
 		if pm.ValidateAsdfID(id) != nil {
 			continue
@@ -211,6 +271,12 @@ func (a *AsdfManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm
 	}
 	if len(installed) == 0 {
 		return []pm.PackageUpdate{}, nil, nil
+	}
+
+	if a.offline {
+		return []pm.PackageUpdate{}, []error{
+			fmt.Errorf("[%s] offline mode: skipping asdf remote checks", a.Name()),
+		}, nil
 	}
 
 	var (

@@ -10,8 +10,14 @@ import (
 )
 
 func completeManagerNames(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	reg := getDefaultRegistry()
-	return reg.ManagerNames(), cobra.ShellCompDirectiveNoFileComp
+	reg, _ := getDefaultRegistry()
+	var names []string
+	for _, m := range reg.All() {
+		if !reg.IsDisabled(m.Name()) {
+			names = append(names, m.Name())
+		}
+	}
+	return names, cobra.ShellCompDirectiveNoFileComp
 }
 
 func completeLevelNames(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
@@ -26,6 +32,18 @@ func completeAvailablePackageIDs(cmd *cobra.Command, args []string, toComplete s
 		alreadySelected[strings.ToLower(a)] = true
 	}
 
+	var filterMgr string
+	if cmd != nil {
+		if mFlag, err := cmd.Flags().GetString("manager"); err == nil && strings.TrimSpace(mFlag) != "" {
+			filterMgr = strings.TrimSpace(mFlag)
+			if reg, _ := getDefaultRegistry(); reg != nil {
+				if m, ok := reg.GetManager(filterMgr); ok {
+					filterMgr = m.Name()
+				}
+			}
+		}
+	}
+
 	updates, ok := config.LoadUpdateCache(24 * time.Hour)
 	if !ok {
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -33,6 +51,9 @@ func completeAvailablePackageIDs(cmd *cobra.Command, args []string, toComplete s
 	updates, _, _ = filterOutPinned(updates)
 	var completions []string
 	for _, u := range updates {
+		if filterMgr != "" && !strings.EqualFold(u.ManagerName, filterMgr) {
+			continue
+		}
 		if alreadySelected[strings.ToLower(u.Id)] {
 			continue
 		}
@@ -67,7 +88,7 @@ Note: Package ID completions read from the local cache updated by 'pw check'.
 			case "powershell":
 				return root.GenPowerShellCompletionWithDesc(out)
 			case "bash":
-				return root.GenBashCompletion(out)
+				return root.GenBashCompletionV2(out, true)
 			case "zsh":
 				return root.GenZshCompletion(out)
 			case "fish":

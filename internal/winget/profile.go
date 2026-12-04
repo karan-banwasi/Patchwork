@@ -39,8 +39,12 @@ func (w *WingetManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackag
 		runner = pm.ExecRunner{}
 	}
 
+	args := []string{"list"}
+	if w.AcceptAgreements {
+		args = append(args, "--accept-source-agreements")
+	}
 	var stdout, stderr bytes.Buffer
-	err = runner.Run(ctx, exe, []string{"list", "--accept-source-agreements"}, nil, &stdout, &stderr)
+	err = runner.Run(ctx, exe, args, nil, &stdout, &stderr)
 	outputStr := stdout.String()
 	stderrStr := strings.TrimSpace(stderr.String())
 

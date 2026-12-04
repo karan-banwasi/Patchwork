@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -93,10 +94,8 @@ func (b *BunManager) Path() (string, error) {
 	if b.exePath != "" {
 		return b.exePath, nil
 	}
-	for _, name := range []string{"bun.exe", "bun"} {
-		if path, err := exec.LookPath(name); err == nil {
-			return path, nil
-		}
+	if path, err := pm.LookPath([]string{"bun"}, []string{"bun.exe", "bun"}); err == nil {
+		return path, nil
 	}
 	return "", fmt.Errorf("bun executable not found")
 }
@@ -177,14 +176,41 @@ func (b *BunManager) UpgradePackages(ctx context.Context, ids []string) error {
 	return nil
 }
 
-var bunLineRegex = regexp.MustCompile(`(?:[├└]──\s+|^\s*)([a-zA-Z0-9@_./\-]+)@([0-9][^\s]*)`)
+var bunLineRegex = regexp.MustCompile(`(?:[├└]──\s+|^\s*)([a-zA-Z0-9@_./~\-]+)@([0-9][^\s]*)`)
+
+func isBunDirectoryHeader(line string) bool {
+	if strings.HasPrefix(line, "/") {
+		return true
+	}
+	// Windows drive-letter root header (e.g. C:\Users\...\global)
+	if len(line) >= 3 && ((line[0] >= 'A' && line[0] <= 'Z') || (line[0] >= 'a' && line[0] <= 'z')) && line[1] == ':' && (line[2] == '\\' || line[2] == '/') {
+		return true
+	}
+	return false
+}
+
+func isBunMissingManifest(stdout, stderr string) bool {
+	if strings.TrimSpace(stdout) != "" {
+		return false
+	}
+	lower := strings.ToLower(stderr)
+	return strings.Contains(lower, "no package.json") ||
+		strings.Contains(lower, "cannot find package.json") ||
+		strings.Contains(lower, "enoent")
+}
+
+func escapeNpmPackageName(pkgName string) string {
+	escaped := url.PathEscape(pkgName)
+	return strings.ReplaceAll(escaped, "%40", "@")
+}
 
 func parseBunGlobalList(output string) ([]pm.PackageUpdate, error) {
 	var pkgs []pm.PackageUpdate
 	lines := strings.Split(output, "\n")
 	for _, rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r\n")
-		if line == "" || strings.HasPrefix(line, "/") || strings.Contains(line, "global") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || isBunDirectoryHeader(trimmed) {
 			continue
 		}
 
@@ -211,16 +237,18 @@ func parseBunGlobalList(output string) ([]pm.PackageUpdate, error) {
 	return pkgs, nil
 }
 
-type npmLatestResponse struct {
-	Version string `json:"version"`
+type npmRegistryResponse struct {
+	Version  string            `json:"version"`
+	DistTags map[string]string `json:"dist-tags"`
 }
 
 func fetchNpmLatestVersion(ctx context.Context, client *http.Client, pkgName string) (string, error) {
-	url := fmt.Sprintf("https://registry.npmjs.org/%s/latest", pkgName)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	endpoint := fmt.Sprintf("https://registry.npmjs.org/%s", escapeNpmPackageName(pkgName))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return "", err
 	}
+	req.Header.Set("Accept", "application/vnd.npm.install-v1+json")
 	req.Header.Set("User-Agent", httputil.DefaultUserAgent)
 	resp, err := client.Do(req)
 	if err != nil {
@@ -230,9 +258,12 @@ func fetchNpmLatestVersion(ctx context.Context, client *http.Client, pkgName str
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	var data npmLatestResponse
+	var data npmRegistryResponse
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
 		return "", fmt.Errorf("invalid json: %w", err)
+	}
+	if latest := strings.TrimSpace(data.DistTags["latest"]); latest != "" {
+		return latest, nil
 	}
 	return strings.TrimSpace(data.Version), nil
 }
@@ -250,6 +281,9 @@ func (b *BunManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.
 	var stdout, stderr bytes.Buffer
 	if err := runner.Run(ctx, exe, []string{"pm", "ls", "-g"}, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
+		if isBunMissingManifest(stdout.String(), errMsg) {
+			return []pm.PackageUpdate{}, nil, nil
+		}
 		if errMsg != "" {
 			return nil, nil, fmt.Errorf("bun pm ls -g failed: %w (%s)", err, errMsg)
 		}

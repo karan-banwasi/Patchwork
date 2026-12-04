@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"testing"
 )
 
@@ -88,5 +90,38 @@ func TestCodedError(t *testing.T) {
 
 	if Wrap(ExitGeneralError, nil) != nil {
 		t.Errorf("expected Wrap(code, nil) to be nil")
+	}
+}
+
+type customExitCoder struct{ code int }
+
+func (c customExitCoder) Error() string { return "custom coded error" }
+func (c customExitCoder) ExitCode() int { return c.code }
+
+func TestDetermine_CanceledNilAndWrappedExecExitError(t *testing.T) {
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if got := Determine(canceledCtx, nil); got != ExitCanceled {
+		t.Errorf("Determine(canceledCtx, nil) = %d, want %d", got, ExitCanceled)
+	}
+
+	execErr := exec.Command(os.Args[0], "-invalid-flag-for-exitcode-test").Run()
+	if execErr == nil {
+		t.Fatal("expected non-zero exit from test binary with invalid flag")
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(execErr, &exitErr) || exitErr.ExitCode() == ExitGeneralError {
+		t.Fatalf("expected *exec.ExitError with code != %d, got %v", ExitGeneralError, execErr)
+	}
+
+	wrappedExec := fmt.Errorf("subprocess failed: %w", execErr)
+	if got := Determine(context.Background(), wrappedExec); got != ExitGeneralError {
+		t.Errorf("Determine(wrapped *exec.ExitError) = %d, want %d (must not leak child exit code)", got, ExitGeneralError)
+	}
+
+	// Explicit custom ExitCoder (not *exec.ExitError) still takes effect
+	if got := Determine(context.Background(), fmt.Errorf("outer: %w", customExitCoder{code: ExitUpgradeFailure})); got != ExitUpgradeFailure {
+		t.Errorf("Determine(customExitCoder) = %d, want %d", got, ExitUpgradeFailure)
 	}
 }

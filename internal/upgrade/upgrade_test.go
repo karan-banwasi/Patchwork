@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -375,5 +377,109 @@ func TestExecutor_Execute_DetailedBulk(t *testing.T) {
 	}
 	if summary.Results[1].Status != StatusFailed || !errors.Is(summary.Results[1].Error, pkgErr) {
 		t.Errorf("expected p2 to fail with %v, got %v (%s)", pkgErr, summary.Results[1].Error, summary.Results[1].Status)
+	}
+}
+
+type mockCancelAndIOManager struct {
+	mockUpgradeManager
+	mu         sync.Mutex
+	seenStdins []bool
+	onUpgrade  func(id string)
+	deferPkg   string
+}
+
+func (m *mockCancelAndIOManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seenStdins = append(m.seenStdins, stdin != nil)
+}
+
+func (m *mockCancelAndIOManager) ShouldDefer(id string) bool {
+	return m.deferPkg != "" && id == m.deferPkg
+}
+
+func (m *mockCancelAndIOManager) UpgradePackage(ctx context.Context, id string) error {
+	m.mu.Lock()
+	m.upgraded = append(m.upgraded, id)
+	cb := m.onUpgrade
+	m.mu.Unlock()
+	if cb != nil {
+		cb(id)
+	}
+	return m.err
+}
+
+func TestExecutor_Execute_ContextCanceledSkipsRemainingAndDeferred(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	mWinget := &mockCancelAndIOManager{
+		mockUpgradeManager: mockUpgradeManager{name: "winget", available: true},
+		deferPkg:           "Microsoft.PowerShell",
+		onUpgrade: func(id string) {
+			if id == "pkg1" {
+				cancel()
+			}
+		},
+	}
+	reg := pm.NewRegistry(mWinget)
+	executor := NewExecutor(reg, nil, nil)
+	executor.Concurrency = 1
+
+	plan := &Plan{
+		Targets: []pm.PackageUpdate{
+			{Id: "pkg1", ManagerName: "winget"},
+			{Id: "pkg2", ManagerName: "winget"},
+			{Id: "Microsoft.PowerShell", ManagerName: "winget"},
+		},
+	}
+
+	summary := executor.Execute(ctx, plan)
+	if len(mWinget.upgraded) != 1 || mWinget.upgraded[0] != "pkg1" {
+		t.Fatalf("expected only pkg1 to run before cancellation, got: %v", mWinget.upgraded)
+	}
+	if summary.Succeeded != 1 || summary.Failed != 0 || summary.Skipped != 2 {
+		t.Fatalf("expected 1 succeeded, 0 failed, 2 canceled/skipped, got: %+v", summary)
+	}
+	if summary.Results[1].Status != StatusCanceled || summary.Results[2].Status != StatusCanceled {
+		t.Errorf("expected remaining and deferred targets to be %s, got %q and %q", StatusCanceled, summary.Results[1].Status, summary.Results[2].Status)
+	}
+}
+
+func TestExecutor_Execute_ParallelDisablesBufferedStdin(t *testing.T) {
+	m1 := &mockCancelAndIOManager{mockUpgradeManager: mockUpgradeManager{name: "mgr1", available: true}}
+	m2 := &mockCancelAndIOManager{mockUpgradeManager: mockUpgradeManager{name: "mgr2", available: true}}
+	reg := pm.NewRegistry(m1, m2)
+
+	executor := NewExecutor(reg, nil, nil)
+	executor.Stdin = strings.NewReader("y\n")
+	executor.Concurrency = 0 // parallel
+
+	plan := &Plan{
+		Targets: []pm.PackageUpdate{
+			{Id: "a", ManagerName: "mgr1"},
+			{Id: "b", ManagerName: "mgr2"},
+		},
+	}
+
+	summary := executor.Execute(context.Background(), plan)
+	if summary.Succeeded != 2 {
+		t.Fatalf("expected 2 succeeded, got %+v", summary)
+	}
+	// First SetIO call during execution should be false (nil stdin); final restore call is true.
+	if len(m1.seenStdins) == 0 || m1.seenStdins[0] {
+		t.Errorf("expected parallel manager mgr1 to receive nil stdin during buffered execution, got %v", m1.seenStdins)
+	}
+	if len(m2.seenStdins) == 0 || m2.seenStdins[0] {
+		t.Errorf("expected parallel manager mgr2 to receive nil stdin during buffered execution, got %v", m2.seenStdins)
+	}
+
+	// Serial mode must forward e.Stdin
+	m1.seenStdins = nil
+	executor.Concurrency = 1
+	summary = executor.Execute(context.Background(), &Plan{
+		Targets: []pm.PackageUpdate{{Id: "a", ManagerName: "mgr1"}},
+	})
+	if summary.Succeeded != 1 || len(m1.seenStdins) == 0 || !m1.seenStdins[0] {
+		t.Errorf("expected serial mode to forward Stdin, got %v", m1.seenStdins)
 	}
 }

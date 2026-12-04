@@ -170,7 +170,7 @@ func (m *MasManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 	return parseMasOutdated(stdout.String())
 }
 
-var masLineRegex = regexp.MustCompile(`^([0-9]+)\s+(.+?)\s+\((.+?)\s+->\s+(.+?)\)$`)
+var masLineRegex = regexp.MustCompile(`^([0-9]+)\s+(.+)\s+\(([^()]+?)\s+->\s+([^()]+?)\)$`)
 
 func parseMasOutdated(output string) ([]pm.PackageUpdate, error) {
 	var updates []pm.PackageUpdate

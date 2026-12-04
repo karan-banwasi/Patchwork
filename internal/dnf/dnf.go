@@ -128,8 +128,15 @@ func (d *DnfManager) Refresh(ctx context.Context) error {
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	runExe, runArgs := pm.WrapSudo(exe, []string{"makecache"})
-	return runner.Run(ctx, runExe, runArgs, d.stdin, d.stdout, d.stderr)
+	runExe, runArgs := pm.WrapSudoNonInteractive(exe, []string{"makecache"})
+	var errBuf bytes.Buffer
+	if err := runner.Run(ctx, runExe, runArgs, nil, io.Discard, &errBuf); err != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 func (d *DnfManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
@@ -188,24 +195,39 @@ func (d *DnfManager) UpgradePackages(ctx context.Context, ids []string) error {
 	return nil
 }
 
-func (d *DnfManager) queryInstalledRPMs(ctx context.Context) map[string]string {
-	rpmExe, err := exec.LookPath("rpm")
-	if err != nil {
-		return nil
-	}
-	out, err := exec.CommandContext(ctx, rpmExe, "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n").Output()
-	if err != nil {
-		return nil
-	}
+func parseInstalledRPMOutput(output string) map[string]string {
 	installed := make(map[string]string)
-	lines := strings.Split(string(out), "\n")
-	for _, line := range lines {
+	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 {
-			installed[fields[0]] = fields[1]
+		if len(fields) != 2 {
+			continue
+		}
+		id := fields[0]
+		ver := strings.TrimPrefix(fields[1], "(none):")
+		if existing, ok := installed[id]; !ok || version.Compare("dnf", existing, ver) < 0 {
+			installed[id] = ver
 		}
 	}
 	return installed
+}
+
+func (d *DnfManager) queryInstalledRPMs(ctx context.Context, runner pm.Runner) map[string]string {
+	if ctx.Err() != nil {
+		return nil
+	}
+	rpmExe := "rpm"
+	if pm.IsExecRunner(runner) {
+		p, err := exec.LookPath("rpm")
+		if err != nil {
+			return nil
+		}
+		rpmExe = p
+	}
+	var stdout, stderr bytes.Buffer
+	if err := runner.Run(ctx, rpmExe, []string{"-qa", "--qf", "%{NAME} %{EPOCH}:%{VERSION}-%{RELEASE}\n"}, nil, &stdout, &stderr); err != nil {
+		return nil
+	}
+	return parseInstalledRPMOutput(stdout.String())
 }
 
 func (d *DnfManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
@@ -231,18 +253,60 @@ func (d *DnfManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 		}
 	}
 
-	installedMap := d.queryInstalledRPMs(ctx)
+	var installedMap map[string]string
+	if pm.IsExecRunner(runner) {
+		installedMap = d.queryInstalledRPMs(ctx, runner)
+	}
 	return parseDnfCheckUpdate(stdout.String(), installedMap)
 }
 
-var dnfLineRegex = regexp.MustCompile(`^([A-Za-z0-9._\-+]+)\.([A-Za-z0-9_]+)\s+([^\s]+)\s+([^\s]+)`)
+var (
+	dnfWrappedPkgRegex = regexp.MustCompile(`^[A-Za-z0-9._\-+]+\.[A-Za-z0-9_]+$`)
+	dnfLineRegex       = regexp.MustCompile(`^([A-Za-z0-9._\-+]+)\.([A-Za-z0-9_]+)\s+([^\s]+)\s+([^\s]+)`)
+)
+
+type dnfLine struct {
+	text     string
+	indented bool
+}
+
+// joinWrappedDnfLines merges two-line DNF output rows where a long name.arch overflows line 1.
+func joinWrappedDnfLines(output string) []dnfLine {
+	rawLines := strings.Split(output, "\n")
+	joined := make([]dnfLine, 0, len(rawLines))
+	for i := 0; i < len(rawLines); i++ {
+		raw := strings.TrimRight(rawLines[i], "\r\n")
+		indented := len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t')
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if dnfWrappedPkgRegex.MatchString(line) && i+1 < len(rawLines) {
+			next := strings.TrimSpace(rawLines[i+1])
+			if next != "" && !dnfLineRegex.MatchString(next) && !strings.HasPrefix(next, "Obsoleting") {
+				line = line + " " + next
+				i++
+			}
+		}
+		joined = append(joined, dnfLine{text: line, indented: indented})
+	}
+	return joined
+}
 
 func parseDnfCheckUpdate(output string, installedMap map[string]string) ([]pm.PackageUpdate, error) {
 	var updates []pm.PackageUpdate
-	lines := strings.Split(output, "\n")
-	for _, rawLine := range lines {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "Security:") || strings.HasPrefix(line, "Obsoleting") {
+	inObsoleting := false
+	for _, entry := range joinWrappedDnfLines(output) {
+		line := entry.text
+		if strings.HasPrefix(line, "Security:") {
+			continue
+		}
+		if strings.HasPrefix(line, "Obsoleting") {
+			inObsoleting = true
+			continue
+		}
+		if inObsoleting && entry.indented {
+			// Indented rows under Obsoleting Packages list replaced/obsolete installed packages.
 			continue
 		}
 		m := dnfLineRegex.FindStringSubmatch(line)
@@ -250,6 +314,9 @@ func parseDnfCheckUpdate(output string, installedMap map[string]string) ([]pm.Pa
 			id := m[1]
 			availVer := m[3]
 			repo := m[4]
+			if inObsoleting && strings.HasPrefix(repo, "@") {
+				continue
+			}
 
 			if pm.ValidateDnfID(id) != nil {
 				continue

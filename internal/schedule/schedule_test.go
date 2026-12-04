@@ -2,11 +2,13 @@ package schedule
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/xml"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -207,6 +209,15 @@ func TestGenerationHelpers(t *testing.T) {
 	}
 	if !strings.HasPrefix(cronLine, "0 */6 * * * '/opt/my app/pw' schedule run --quiet --notify # patchwork-check") {
 		t.Errorf("unexpected crontab entry: %q", cronLine)
+	}
+
+	// Crontab escapes '%' as '\%' so Vixie cron does not treat it as newline
+	cronPercent, err := GenerateCrontabEntry("/opt/100%bin/pw", 6*time.Hour, false)
+	if err != nil {
+		t.Fatalf("GenerateCrontabEntry percent path failed: %v", err)
+	}
+	if !strings.Contains(cronPercent, `100\%bin/pw`) {
+		t.Errorf("expected escaped %% in crontab entry, got: %q", cronPercent)
 	}
 }
 
@@ -464,8 +475,8 @@ func TestSchedulerLinuxCrontabFallback(t *testing.T) {
 
 func TestSendNotificationAndEscaping(t *testing.T) {
 	ctx := context.Background()
-	evilTitle := "Patchwork'; Start-Process calc # \"$(whoami)\"\r\n"
-	evilMsg := "Updates: `foo` 'bar' \"baz\" \\ --expire-time=0 $(id)\x00\nnext"
+	evilTitle := "Patchwork\u2018\u2019\u201a\u201b'; Start-Process calc # \"$(whoami)\"\r\n"
+	evilMsg := "Updates: `foo` 'bar' \u2018baz\u2019 \"qux\" \\ --expire-time=0 $(id)\x00\nnext"
 
 	// Windows
 	winRunner := &mockRunner{}
@@ -476,15 +487,29 @@ func TestSendNotificationAndEscaping(t *testing.T) {
 		t.Fatalf("expected powershell call, got %+v", winRunner.calls)
 	}
 	script := winRunner.calls[0].args[len(winRunner.calls[0].args)-1]
-	// Single quotes inside PowerShell literal must be doubled ('') and no raw newline/NUL allowed.
 	if strings.Contains(script, "\n") || strings.Contains(script, "\r") || strings.Contains(script, "\x00") {
 		t.Errorf("powershell script contains unstripped control chars: %q", script)
 	}
-	if !strings.Contains(script, "$t = 'Patchwork''; Start-Process calc # \"$(whoami)\"'") {
-		t.Errorf("expected safely single-quoted title in PowerShell script: %s", script)
+	if strings.Contains(script, "Start-Process calc") {
+		t.Errorf("powershell script contains unencoded untrusted payload: %s", script)
 	}
-	if !strings.Contains(script, "''bar''") {
-		t.Errorf("expected doubled single quotes for message in PowerShell script: %s", script)
+	b64Matches := regexp.MustCompile(`FromBase64String\('([A-Za-z0-9+/=]+)'\)`).FindAllStringSubmatch(script, -1)
+	if len(b64Matches) != 2 {
+		t.Fatalf("expected 2 FromBase64String literals in PowerShell script, got %d: %s", len(b64Matches), script)
+	}
+	decodedTitle, err := base64.StdEncoding.DecodeString(b64Matches[0][1])
+	if err != nil {
+		t.Fatalf("failed to decode title base64: %v", err)
+	}
+	decodedMsg, err := base64.StdEncoding.DecodeString(b64Matches[1][1])
+	if err != nil {
+		t.Fatalf("failed to decode message base64: %v", err)
+	}
+	if string(decodedTitle) != sanitizeNotificationText(evilTitle) {
+		t.Errorf("decoded title = %q, want %q", string(decodedTitle), sanitizeNotificationText(evilTitle))
+	}
+	if string(decodedMsg) != sanitizeNotificationText(evilMsg) {
+		t.Errorf("decoded msg = %q, want %q", string(decodedMsg), sanitizeNotificationText(evilMsg))
 	}
 
 	// macOS
@@ -499,7 +524,7 @@ func TestSendNotificationAndEscaping(t *testing.T) {
 	if strings.Contains(asScript, "\n") || strings.Contains(asScript, "\x00") {
 		t.Errorf("osascript contains control chars: %q", asScript)
 	}
-	if !strings.Contains(asScript, `\"baz\" \\`) {
+	if !strings.Contains(asScript, `\"qux\" \\`) {
 		t.Errorf("expected escaped quotes and backslash in osascript: %s", asScript)
 	}
 
@@ -522,5 +547,51 @@ func TestSendNotificationAndEscaping(t *testing.T) {
 	}
 	if err := SendNotification(ctx, linuxRunner, "plan9", "Title", "Msg"); err == nil {
 		t.Errorf("expected error for unsupported OS")
+	}
+}
+
+func TestMediumScheduleFixes(t *testing.T) {
+	ctx := context.Background()
+
+	// Linux notify-send escapes Pango markup in body
+	linuxRunner := &mockRunner{}
+	if err := SendNotification(ctx, linuxRunner, "linux", "Updates", "<b>pkg</b> & more"); err != nil {
+		t.Fatalf("linux SendNotification failed: %v", err)
+	}
+	lArgs := linuxRunner.calls[0].args
+	if got := lArgs[3]; got != "&lt;b&gt;pkg&lt;/b&gt; &amp; more" {
+		t.Errorf("expected Pango-escaped body, got %q", got)
+	}
+
+	// Systemd ExecStart escapes % and $
+	svc, err := GenerateSystemdService("/opt/100%/$HOME/pw", true)
+	if err != nil {
+		t.Fatalf("GenerateSystemdService failed: %v", err)
+	}
+	if !strings.Contains(svc, `ExecStart=/opt/100%%/$$HOME/pw schedule run --quiet --notify`) {
+		t.Errorf("expected escaped %% and $ in systemd ExecStart, got:\n%s", svc)
+	}
+
+	// Non-divisible cron durations snap to uniform divisors
+	if got := cronScheduleFromDuration(45 * time.Minute); got != "0 * * * *" {
+		t.Errorf("45m cron = %q, want %q", got, "0 * * * *")
+	}
+	if got := cronScheduleFromDuration(90 * time.Minute); got != "0 */2 * * *" {
+		t.Errorf("90m cron = %q, want %q", got, "0 */2 * * *")
+	}
+	if got := cronScheduleFromDuration(5 * time.Hour); got != "0 */6 * * *" {
+		t.Errorf("5h cron = %q, want %q", got, "0 */6 * * *")
+	}
+
+	// isRegisteredWindows propagates unexpected stderr errors
+	errRunner := &mockRunner{
+		fn: func(ctx context.Context, name string, args []string, stdin string, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("ERROR: Access is denied."))
+			return errors.New("exit status 5")
+		},
+	}
+	sched := &Scheduler{Runner: errRunner, GOOS: "windows", BinaryPath: `C:\pw.exe`}
+	if _, err := sched.IsRegistered(ctx); err == nil {
+		t.Errorf("expected IsRegistered to propagate Access is denied error")
 	}
 }

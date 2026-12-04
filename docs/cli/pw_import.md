@@ -13,11 +13,13 @@ pw import [file] [flags]
 ### Options
 
 ```
-      --dry-run          Preview packages and pins that would be imported without modifying the system
-  -h, --help             help for import
-      --json             Output import results as JSON
-  -m, --manager string   Import packages only for a specific package manager
-      --skip-existing    Skip packages that are already installed (default true)
+      --accept-agreements   Automatically accept winget source and package license agreements (default true)
+      --dry-run             Preview packages and pins that would be imported without modifying the system
+  -h, --help                help for import
+      --json                Output import results as JSON
+  -m, --manager string      Import packages only for a specific package manager
+      --skip-existing       Skip packages that are already installed (default true)
+      --trust-repository    Pass -TrustRepository when installing PowerShell PSResource modules
 ```
 
 ### SEE ALSO

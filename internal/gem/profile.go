@@ -57,6 +57,9 @@ func parseGemList(output string) []pm.InstalledPackage {
 			}
 			verPart := strings.Split(m[2], ",")[0]
 			verPart = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(verPart), "default:"))
+			if fields := strings.Fields(verPart); len(fields) > 0 {
+				verPart = fields[0]
+			}
 			pkgs = append(pkgs, pm.InstalledPackage{
 				Name:        id,
 				ID:          id,

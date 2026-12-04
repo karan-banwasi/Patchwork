@@ -30,6 +30,8 @@ import (
 func generateAdversarialBundle(t *testing.T, opts bundleGenOptions) []byte {
 	t.Helper()
 
+	pki := newTestSigstorePKI(t)
+
 	// 1. Generate key pair
 	var privKey *ecdsa.PrivateKey
 	var rsaKey *rsa.PrivateKey
@@ -52,6 +54,7 @@ func generateAdversarialBundle(t *testing.T, opts bundleGenOptions) []byte {
 	}
 
 	// 2. Generate Certificate
+	now := time.Now().UTC()
 	var certDER []byte
 	if !opts.omitCert {
 		uriList := []*url.URL{}
@@ -63,23 +66,66 @@ func generateAdversarialBundle(t *testing.T, opts bundleGenOptions) []byte {
 			uriList = append(uriList, parsed)
 		}
 
+		var extraExts []pkix.Extension
+		if !opts.omitOIDCIssuer {
+			issuerVal := expectedGitHubOIDCIssuer
+			if opts.wrongOIDCIssuer != "" {
+				issuerVal = opts.wrongOIDCIssuer
+			}
+			extraExts = append(extraExts, mustFulcioExtension(t, oidFulcioIssuerV2, issuerVal))
+		}
+		if opts.wrongSourceRepo != "" {
+			extraExts = append(extraExts, mustFulcioExtension(t, oidFulcioSourceRepo, opts.wrongSourceRepo))
+		}
+
+		notBefore := now.Add(-5 * time.Minute)
+		notAfter := now.Add(5 * time.Minute)
+		if opts.expiredAtIntegratedTime {
+			notBefore = now.Add(-2 * time.Hour)
+			notAfter = now.Add(-1 * time.Hour)
+		}
+
 		template := &x509.Certificate{
 			SerialNumber: big.NewInt(1337),
 			Subject: pkix.Name{
 				CommonName: opts.commonName,
 			},
-			NotBefore:             time.Now().Add(-1 * time.Hour),
-			NotAfter:              time.Now().Add(1 * time.Hour),
+			NotBefore:             notBefore,
+			NotAfter:              notAfter,
 			KeyUsage:              x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
 			BasicConstraintsValid: true,
 			URIs:                  uriList,
+			ExtraExtensions:       extraExts,
 		}
 
 		var err error
 		if opts.useRSAKey {
 			certDER, err = x509.CreateCertificate(rand.Reader, template, template, pubKey, rsaKey)
-		} else {
+		} else if opts.selfSigned {
 			certDER, err = x509.CreateCertificate(rand.Reader, template, template, pubKey, privKey)
+		} else if opts.untrustedCA {
+			rogueKey, err2 := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err2 != nil {
+				t.Fatalf("failed to generate rogue CA key: %v", err2)
+			}
+			rogueTmpl := &x509.Certificate{
+				SerialNumber:          big.NewInt(999),
+				Subject:               pkix.Name{CommonName: "rogue-ca"},
+				NotBefore:             now.Add(-1 * time.Hour),
+				NotAfter:              now.Add(1 * time.Hour),
+				KeyUsage:              x509.KeyUsageCertSign,
+				BasicConstraintsValid: true,
+				IsCA:                  true,
+			}
+			rogueDER, err2 := x509.CreateCertificate(rand.Reader, rogueTmpl, rogueTmpl, &rogueKey.PublicKey, rogueKey)
+			if err2 != nil {
+				t.Fatalf("failed to create rogue CA cert: %v", err2)
+			}
+			rogueCert, _ := x509.ParseCertificate(rogueDER)
+			certDER, err = x509.CreateCertificate(rand.Reader, template, rogueCert, pubKey, rogueKey)
+		} else {
+			certDER, err = x509.CreateCertificate(rand.Reader, template, pki.interCert, pubKey, pki.interKey)
 		}
 		if err != nil {
 			t.Fatalf("failed to create certificate: %v", err)
@@ -94,10 +140,14 @@ func generateAdversarialBundle(t *testing.T, opts bundleGenOptions) []byte {
 			Digest: s.digests,
 		})
 	}
+	predType := opts.predicateType
+	if predType == "" {
+		predType = "https://slsa.dev/provenance/v1"
+	}
 	stmt := inTotoStatement{
 		Type:          "https://in-toto.io/Statement/v1",
 		Subject:       subjects,
-		PredicateType: "https://slsa.dev/provenance/v1",
+		PredicateType: predType,
 	}
 
 	stmtBytes, err := json.Marshal(stmt)
@@ -163,11 +213,29 @@ func generateAdversarialBundle(t *testing.T, opts bundleGenOptions) []byte {
 		MediaType: "application/vnd.dev.sigstore.bundle+json;version=0.2",
 	}
 
+	var tlogEntries []bundleTlogEntry
+	if !opts.omitTlog && len(certDER) > 0 && len(sigBytes) > 0 {
+		tlogPayload := actualPayloadBytes
+		if opts.splicedTlogPayload != nil {
+			tlogPayload = opts.splicedTlogPayload
+		}
+		entry := pki.makeSignedTlogEntry(t, certDER, tlogPayload, sigBytes, now)
+		if opts.tamperSET && entry.InclusionPromise != nil {
+			b, _ := base64.StdEncoding.DecodeString(entry.InclusionPromise.SignedEntryTimestamp)
+			if len(b) > 0 {
+				b[len(b)-1] ^= 0xFF
+				entry.InclusionPromise.SignedEntryTimestamp = base64.StdEncoding.EncodeToString(b)
+			}
+		}
+		tlogEntries = []bundleTlogEntry{entry}
+	}
+
 	if !opts.omitCert {
 		bundle.VerificationMaterial = &bundleVerificationMat{
 			Certificate: &bundleCert{
 				RawBytes: base64.StdEncoding.EncodeToString(certDER),
 			},
+			TlogEntries: tlogEntries,
 		}
 	}
 
@@ -186,6 +254,7 @@ func generateAdversarialBundle(t *testing.T, opts bundleGenOptions) []byte {
 					{RawBytes: base64.StdEncoding.EncodeToString(certDER)},
 				},
 			},
+			TlogEntries: tlogEntries,
 		}
 	}
 
@@ -217,6 +286,7 @@ type bundleGenOptions struct {
 	signerURI                 string
 	commonName                string
 	payloadType               string
+	predicateType             string
 	paePrefix                 string
 	rawP1363Sig               bool
 	tamperSig                 bool
@@ -227,6 +297,15 @@ type bundleGenOptions struct {
 	corruptCertBase64         bool
 	useCertChain              bool
 	omitEnvelope              bool
+	selfSigned                bool
+	untrustedCA               bool
+	omitOIDCIssuer            bool
+	wrongOIDCIssuer           string
+	wrongSourceRepo           string
+	omitTlog                  bool
+	tamperSET                 bool
+	splicedTlogPayload        []byte
+	expiredAtIntegratedTime   bool
 }
 
 func TestAdversarial_CryptographicBundleAttacks(t *testing.T) {
@@ -448,6 +527,138 @@ func TestAdversarial_CryptographicBundleAttacks(t *testing.T) {
 		err := verifyAttestationBundle([]byte("{ corrupt json: ["), repo, pinnedWorkflow, validSHA)
 		if err == nil || !strings.Contains(err.Error(), "failed to parse sigstore bundle") {
 			t.Fatalf("expected bundle json parse error, got: %v", err)
+		}
+	})
+
+	t.Run("self-signed certificate fails chain verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:   defaultSubjects,
+			signerURI:  validURI,
+			selfSigned: true,
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "signing certificate chain verification failed") {
+			t.Fatalf("expected chain verification failure for self-signed cert, got: %v", err)
+		}
+	})
+
+	t.Run("untrusted CA certificate fails chain verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:    defaultSubjects,
+			signerURI:   validURI,
+			untrustedCA: true,
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "signing certificate chain verification failed") {
+			t.Fatalf("expected chain verification failure for untrusted CA, got: %v", err)
+		}
+	})
+
+	t.Run("missing Fulcio OIDC issuer fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:       defaultSubjects,
+			signerURI:      validURI,
+			omitOIDCIssuer: true,
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "OIDC issuer") {
+			t.Fatalf("expected OIDC issuer error, got: %v", err)
+		}
+	})
+
+	t.Run("wrong Fulcio OIDC issuer fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:        defaultSubjects,
+			signerURI:       validURI,
+			wrongOIDCIssuer: "https://evil-oidc.example.com",
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "OIDC issuer") {
+			t.Fatalf("expected OIDC issuer error, got: %v", err)
+		}
+	})
+
+	t.Run("mismatched Fulcio source repository extension fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:        defaultSubjects,
+			signerURI:       validURI,
+			wrongSourceRepo: "https://github.com/attacker/Patchwork",
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "source repository") {
+			t.Fatalf("expected source repository error, got: %v", err)
+		}
+	})
+
+	t.Run("missing Rekor tlogEntries fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:  defaultSubjects,
+			signerURI: validURI,
+			omitTlog:  true,
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "missing Rekor transparency log entries") {
+			t.Fatalf("expected missing tlog entries error, got: %v", err)
+		}
+	})
+
+	t.Run("tampered Rekor SET fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:  defaultSubjects,
+			signerURI: validURI,
+			tamperSET: true,
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "rekor set signature verification failed") {
+			t.Fatalf("expected Rekor SET verification failure, got: %v", err)
+		}
+	})
+
+	t.Run("spliced tlogEntry payload mismatch fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:           defaultSubjects,
+			signerURI:          validURI,
+			splicedTlogPayload: []byte(`{"different":"payload"}`),
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "payloadHash does not match") {
+			t.Fatalf("expected spliced tlog payload error, got: %v", err)
+		}
+	})
+
+	t.Run("expired certificate at integratedTime fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:                defaultSubjects,
+			signerURI:               validURI,
+			expiredAtIntegratedTime: true,
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "signing certificate chain verification failed") {
+			t.Fatalf("expected expired certificate failure, got: %v", err)
+		}
+	})
+
+	t.Run("non-SLSA predicateType fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:      defaultSubjects,
+			signerURI:     validURI,
+			predicateType: "https://spdx.dev/Document/v2.3",
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "unexpected attestation predicateType") {
+			t.Fatalf("expected unexpected predicateType error, got: %v", err)
+		}
+	})
+
+	t.Run("wrong DSSE payloadType fails verification", func(t *testing.T) {
+		bundle := generateAdversarialBundle(t, bundleGenOptions{
+			subjects:    defaultSubjects,
+			signerURI:   validURI,
+			payloadType: "application/json",
+		})
+		err := verifyAttestationBundle(bundle, repo, pinnedWorkflow, validSHA)
+		if err == nil || !strings.Contains(err.Error(), "unexpected DSSE payloadType") {
+			t.Fatalf("expected unexpected payloadType error, got: %v", err)
 		}
 	})
 }

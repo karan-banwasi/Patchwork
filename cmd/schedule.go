@@ -146,6 +146,11 @@ func loadEffectiveCachedUpdates() ([]pm.PackageUpdate, bool) {
 	if !ok {
 		return nil, false
 	}
+	if cfg, cfgErr := config.Load(); cfgErr == nil && cfg != nil && (len(cfg.Defaults.Exclude) > 0 || cfg.Defaults.Level != "") {
+		if policyFiltered, _, policyErr := upgrade.FilterPolicies(updates, cfg.Defaults.Exclude, cfg.Defaults.Level); policyErr == nil {
+			updates = policyFiltered
+		}
+	}
 	if filtered, _, err := filterOutPinned(updates); err == nil {
 		return filtered, true
 	}
@@ -291,11 +296,10 @@ func newScheduleRunCmd() *cobra.Command {
 
 			st, err := schedule.LoadState()
 			if err != nil {
-				fmt.Fprintf(errOut, "Warning: failed to load schedule state: %v\n", err)
-				st = &schedule.State{Notify: true}
+				return fmt.Errorf("failed to load schedule state: %w", err)
 			}
 			if !stateExists {
-				st.Notify = true
+				st.Notify = notify
 			}
 
 			shouldNotify := notify
@@ -303,11 +307,15 @@ func newScheduleRunCmd() *cobra.Command {
 				shouldNotify = st.Notify
 			}
 
-			registry, cfg := getDefaultRegistryAndConfig()
+			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
+			if cfgErr != nil {
+				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
 			configureRegistryIO(registry, cmd.InOrStdin(), out, errOut)
 			hydrateCommonDefaults(cmd, cfg, &timeout, &registry.SkipRefresh, nil, nil)
 
-			if offline {
+			if offline || isEnvTruthy("PATCHWORK_OFFLINE") {
+				registry.SkipRefresh = true
 				registry.SetOffline(true)
 			}
 			if timeout > 0 {
@@ -327,9 +335,18 @@ func newScheduleRunCmd() *cobra.Command {
 			}
 
 			effective := updates
-			if filtered, _, pinErr := filterOutPinned(updates); pinErr == nil {
-				effective = filtered
+			if cfg != nil && (len(cfg.Defaults.Exclude) > 0 || cfg.Defaults.Level != "") {
+				filteredPolicy, _, policyErr := upgrade.FilterPolicies(effective, cfg.Defaults.Exclude, cfg.Defaults.Level)
+				if policyErr != nil {
+					return policyErr
+				}
+				effective = filteredPolicy
 			}
+			filtered, _, pinErr := filterOutPinned(effective)
+			if pinErr != nil {
+				return pinErr
+			}
+			effective = filtered
 
 			now := time.Now().UTC()
 			st.LastRun = now

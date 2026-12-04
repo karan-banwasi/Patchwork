@@ -15,7 +15,7 @@ func TestValidators(t *testing.T) {
 			name:     "Apt",
 			validate: ValidateAptID,
 			valid:    []string{"curl", "git", "libssl1.1", "libssl1.1:amd64", "python3-pip"},
-			invalid:  []string{"", "-curl", "../etc/passwd", "curl$evil", "CURL", "curl space"},
+			invalid:  []string{"", "-curl", "curl-", "curl-:amd64", "../etc/passwd", "curl$evil", "CURL", "curl space"},
 		},
 		{
 			name:     "Dnf",
@@ -92,7 +92,7 @@ func TestValidators(t *testing.T) {
 		{
 			name:     "Version",
 			validate: ValidateVersion,
-			valid:    []string{"1.0.0", "v2.45.0", "2.55.0.2", "1.2.3-beta.1+build.5", "1:2.0.0~rc1"},
+			valid:    []string{"1.0.0", "v2.45.0", "2.55.0.2", "1.2.3-beta.1+build.5", "1:2.0.0~rc1", "1!2.0.0"},
 			invalid:  []string{"", " ", "-1.0.0", "--force", "1.0..0", "1.0.0;rm", "1.0.0 foo", "1.0.0\n"},
 		},
 	}

@@ -101,3 +101,17 @@ func TestSnapManager_GetAvailableUpdates_Error(t *testing.T) {
 		t.Errorf("expected error to contain stderr, got: %v", err)
 	}
 }
+
+func TestParseSnapRefreshList_RevisionOnlyUpdate(t *testing.T) {
+	installed := map[string]snapInstalledInfo{
+		"firefox": {version: "125.0.1", rev: "4173"},
+	}
+	refreshOut := "Name     Version   Rev   Size    Publisher  Notes\nfirefox  125.0.1   4198  260MB   mozilla    -\n"
+	updates, err := parseSnapRefreshList(refreshOut, installed)
+	if err != nil {
+		t.Fatalf("parseSnapRefreshList failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Version != "125.0.1-rev.4173" || updates[0].AvailableVersion != "125.0.1-rev.4198" {
+		t.Fatalf("expected revision update 4173 -> 4198, got: %+v", updates)
+	}
+}

@@ -123,3 +123,16 @@ func TestFlatpakManager_GetAvailableUpdates_Error(t *testing.T) {
 		t.Errorf("expected error to contain stderr, got: %v", err)
 	}
 }
+
+func TestFlatpak_EmptyVersionTabMultiWordAndRuntimeVersions(t *testing.T) {
+	updates, err := parseFlatpakUpdates(
+		"org.freedesktop.Platform\tFreedesktop Platform\t\ncom.mozilla.firefox Mozilla Firefox 121.0\n",
+		map[string]string{"org.freedesktop.Platform": "23.08"},
+	)
+	if err != nil {
+		t.Fatalf("parseFlatpakUpdates failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "com.mozilla.firefox" || updates[0].Name != "Mozilla Firefox" || updates[0].AvailableVersion != "121.0" {
+		t.Fatalf("unexpected updates: %+v", updates)
+	}
+}

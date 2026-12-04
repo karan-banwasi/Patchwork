@@ -105,7 +105,14 @@ func (b *BrewManager) Refresh(ctx context.Context) error {
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
-	return runner.Run(ctx, exe, []string{"update"}, nil, b.stdout, b.stderr)
+	var errBuf bytes.Buffer
+	if err := runner.Run(ctx, exe, []string{"update"}, nil, io.Discard, &errBuf); err != nil {
+		if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+			return fmt.Errorf("%w: %s", err, msg)
+		}
+		return err
+	}
+	return nil
 }
 
 func (b *BrewManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
@@ -253,6 +260,7 @@ func parseBrewOutdatedJSON(output string) ([]pm.PackageUpdate, error) {
 	}
 
 	var updates []pm.PackageUpdate
+	formulaIDs := make(map[string]bool)
 
 	for _, f := range root.Formulae {
 		if f.Pinned {
@@ -267,6 +275,7 @@ func parseBrewOutdatedJSON(output string) ([]pm.PackageUpdate, error) {
 		}
 		availVer := f.CurrentVersion
 		if curVer != "" && availVer != "" && version.IsUpgrade("brew", curVer, availVer) {
+			formulaIDs[strings.ToLower(f.Name)] = true
 			updates = append(updates, pm.PackageUpdate{
 				Name:             f.Name,
 				Id:               f.Name,
@@ -288,6 +297,9 @@ func parseBrewOutdatedJSON(output string) ([]pm.PackageUpdate, error) {
 		}
 		if id == "" || pm.ValidateBrewID(id) != nil {
 			continue
+		}
+		if formulaIDs[strings.ToLower(id)] && !strings.Contains(id, "/") {
+			id = "homebrew/cask/" + id
 		}
 		displayName := extractCaskName(c.Name, id)
 		curVer := ""

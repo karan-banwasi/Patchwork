@@ -81,11 +81,38 @@ func TestAptManager_CleanupAndRefresh(t *testing.T) {
 	}
 
 	commands = nil
+	var mgrOut, mgrErr bytes.Buffer
+	var sawNilStdin bool
+	mgr.SetIO(strings.NewReader("ignored"), &mgrOut, &mgrErr)
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			commands = append(commands, strings.Join(args, " "))
+			sawNilStdin = stdin == nil
+			_, _ = stdout.Write([]byte("Hit:1 http://deb.debian.org\n"))
+			return nil
+		},
+	}
 	if err := mgr.Refresh(context.Background()); err != nil {
 		t.Fatalf("refresh failed: %v", err)
 	}
 	if len(commands) != 1 || !strings.Contains(commands[0], "update") {
 		t.Errorf("expected update command, got: %v", commands)
+	}
+	if !sawNilStdin {
+		t.Errorf("expected nil stdin on Refresh")
+	}
+	if mgrOut.Len() != 0 {
+		t.Errorf("expected Refresh not to write to mgr.stdout, got %q", mgrOut.String())
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stderr.Write([]byte("sudo: a password is required"))
+			return errors.New("exit status 1")
+		},
+	}
+	if err := mgr.Refresh(context.Background()); err == nil || !strings.Contains(err.Error(), "sudo: a password is required") {
+		t.Errorf("expected Refresh error to include stderr, got: %v", err)
 	}
 }
 
@@ -105,5 +132,30 @@ func TestAptManager_GetAvailableUpdates_Failure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "dpkg locked") {
 		t.Errorf("expected error message to contain stderr, got: %v", err)
+	}
+}
+
+func TestAptManager_LocalizedOutputAndHeldPackageFiltering(t *testing.T) {
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if strings.HasSuffix(name, "apt-mark") {
+				_, _ = stdout.Write([]byte("linux-image-generic\n"))
+				return nil
+			}
+			_, _ = stdout.Write([]byte("Listing...\n" +
+				"curl/stable 8.5.0-2 all [aktualisierbar von: 8.4.0-1]\n" +
+				"linux-image-generic/jammy-updates 5.15.0.101 amd64 [aktualisierbar von: 5.15.0.100]\n"))
+			return nil
+		},
+	}
+
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil {
+		t.Fatalf("GetAvailableUpdates failed: %v", err)
+	}
+	if len(updates) != 1 || updates[0].Id != "curl" {
+		t.Fatalf("expected only curl after filtering held package, got: %+v", updates)
 	}
 }
