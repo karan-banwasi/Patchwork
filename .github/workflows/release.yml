@@ -240,19 +240,19 @@ jobs:
           
           # Stamp RT_MANIFEST identity.version (4-part numeric) and generate Windows resource (.syso) files
           MANIFEST_VERSION=$(python3 -c '
-import json, re, sys
-ver = sys.argv[1].split("-", 1)[0].split("+", 1)[0]
-parts = [re.sub(r"[^0-9]", "", p) or "0" for p in ver.split(".")]
-while len(parts) < 4:
-    parts.append("0")
-manifest_ver = ".".join(parts[:4])
-with open("winres/winres.json", "r", encoding="utf-8") as f:
-    data = json.load(f)
-data["RT_MANIFEST"]["#1"]["0409"]["identity"]["version"] = manifest_ver
-with open("winres/winres.json", "w", encoding="utf-8") as f:
-    json.dump(data, f, indent=2)
-print(manifest_ver)
-' "$NEW_VERSION")
+          import json, re, sys
+          ver = sys.argv[1].split("-", 1)[0].split("+", 1)[0]
+          parts = [re.sub(r"[^0-9]", "", p) or "0" for p in ver.split(".")]
+          while len(parts) < 4:
+              parts.append("0")
+          manifest_ver = ".".join(parts[:4])
+          with open("winres/winres.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          data["RT_MANIFEST"]["#1"]["0409"]["identity"]["version"] = manifest_ver
+          with open("winres/winres.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+          print(manifest_ver)
+          ' "$NEW_VERSION")
           echo "Stamped winres RT_MANIFEST identity.version=$MANIFEST_VERSION"
           go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64,386 --product-version "$NEW_VERSION" --file-version "$NEW_VERSION"
           

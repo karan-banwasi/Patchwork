@@ -103,7 +103,8 @@ func (m *Manager) Path() (string, error) {
 }
 
 func (m *Manager) Version(ctx context.Context) (string, error) {
-	// Run `<manager> --version` via m.runner and parse output
+	out, err := pm.RunVersion(ctx, m.runner, m.Path, "<manager>", "--version")
+	return pm.FirstLine(out), err
 }
 ```
 
@@ -124,10 +125,27 @@ func (m *Manager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) 
 ```
 
 ### `pm.BulkUpgrader` / `pm.DetailedBulkUpgrader`
-If the manager can upgrade multiple packages in a single command invocation (improves performance significantly):
+If the manager can upgrade multiple packages in a single command invocation (improves performance significantly), implement `BulkUpgrader` and pair it with `DetailedBulkUpgrader` using `pm.RunDetailedBulk` so partial bulk failures fall back to per-package upgrades and record accurate history entries:
 ```go
 func (m *Manager) UpgradePackages(ctx context.Context, ids []string) error {
 	// Execute batched upgrade
+}
+
+func (m *Manager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, m.ValidateID, m.UpgradePackages, m.UpgradePackage)
+}
+```
+
+### `pm.OfflineConfigurable` / `pm.NetworkDependent`
+Implement `OfflineConfigurable` so `--offline` / `PATCHWORK_OFFLINE` propagates to your driver. If querying updates strictly requires network access (no usable local cache), also implement `NetworkDependent` so `pm.Registry` skips it cleanly in offline mode:
+```go
+func (m *Manager) SetOffline(offline bool) {
+	m.offline = offline
+}
+
+// Optional: include if checks cannot operate from a local cache offline.
+func (m *Manager) RequiresNetwork() bool {
+	return true
 }
 ```
 

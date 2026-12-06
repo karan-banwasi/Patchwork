@@ -384,6 +384,9 @@ Inspect detected package managers, their versions, resolved executable paths, an
 pw doctor
 # or
 pw status
+
+# Structured JSON diagnostics output:
+pw doctor --json
 ```
 
 ---
@@ -422,6 +425,7 @@ pw config list
 pw config get accept_agreements
 pw config set accept_agreements false
 pw config set disabled_managers scoop,choco
+pw config unset disabled_managers
 pw config edit
 ```
 
@@ -470,13 +474,16 @@ Rollback is supported across Windows (`winget`, `scoop`, `choco`), cross-platfor
 Capture installed packages and configured pins to a portable `Patchfile` or JSON profile, and restore them on another machine:
 
 ```bash
-# Export a portable Patchfile (or JSON with --json)
+# Export a portable Patchfile (or JSON with --json, optionally bounded with --timeout)
 pw export -o Patchfile
-pw export --json --include-versions -o machine-profile.json
+pw export --json --include-versions --timeout 1m -o machine-profile.json
 
 # Preview and apply a profile on a target machine
 pw import Patchfile --dry-run
 pw import Patchfile
+
+# Filter, remap managers across OSes, and skip unavailable managers
+pw import Patchfile -m npm,cargo --exclude-manager cargo --map-manager brew=winget --skip-unavailable
 ```
 
 ---
@@ -485,6 +492,7 @@ pw import Patchfile
 
 ```bash
 pw version
+pw version --json
 # or
 pw --version
 
