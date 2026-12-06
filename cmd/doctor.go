@@ -13,14 +13,44 @@ import (
 
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/upgrade"
 	"github.com/spf13/cobra"
 )
 
 type doctorRow struct {
-	name    string
-	status  string
-	version string
-	path    string
+	name      string
+	status    string
+	available bool
+	disabled  bool
+	version   string
+	path      string
+}
+
+type doctorConfigJSON struct {
+	ConfigFile     string   `json:"config_file"`
+	UpdateCache    string   `json:"update_cache"`
+	PinnedPackages int      `json:"pinned_packages"`
+	PathBinaries   []string `json:"path_binaries,omitempty"`
+	Warnings       []string `json:"warnings,omitempty"`
+}
+
+type doctorManagerJSON struct {
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	Available  bool   `json:"available"`
+	Disabled   bool   `json:"disabled"`
+	Version    string `json:"version,omitempty"`
+	Executable string `json:"executable,omitempty"`
+}
+
+type doctorJSONOutput struct {
+	SchemaVersion string              `json:"schema_version"`
+	Version       string              `json:"version"`
+	OS            string              `json:"os"`
+	Arch          string              `json:"arch"`
+	GoVersion     string              `json:"go_version"`
+	Config        doctorConfigJSON    `json:"config"`
+	Managers      []doctorManagerJSON `json:"managers"`
 }
 
 // findPWInstallationsOnPath returns all distinct pw.exe / pw binary paths found across PATH entries in order.
@@ -62,7 +92,9 @@ func findPWInstallationsOnPath(pathEnv string) []string {
 const doctorProbeTimeout = 5 * time.Second
 
 func newDoctorCmd() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+
+	cmd := &cobra.Command{
 		Use:     "doctor",
 		Aliases: []string{"status"},
 		Short:   "Show system diagnostics and detected package managers",
@@ -75,26 +107,18 @@ func newDoctorCmd() *cobra.Command {
 				return fmt.Errorf("failed to load configuration: %w", cfgErr)
 			}
 
-			fmt.Fprintf(out, "Patchwork %s (%s/%s)\n\n", version, runtime.GOOS, runtime.GOARCH)
-
 			cfgPath, _ := config.ConfigPath()
+			cachePath := config.CachePath()
 			pinnedCount := 0
 			if cfg != nil {
 				pinnedCount = len(cfg.PinnedPackages)
 			}
-			fmt.Fprintf(out, "Configuration:\n")
-			fmt.Fprintf(out, "  Config File:     %s\n", cfgPath)
-			fmt.Fprintf(out, "  Update Cache:    %s\n", config.CachePath())
-			fmt.Fprintf(out, "  Pinned Packages: %d\n", pinnedCount)
 
 			pwPaths := findPWInstallationsOnPath(os.Getenv("PATH"))
-			if len(pwPaths) > 0 {
-				fmt.Fprintf(out, "  PATH Binaries:   %s\n", strings.Join(pwPaths, ", "))
-				if len(pwPaths) > 1 {
-					fmt.Fprintf(out, "  Warning: Multiple pw installations found on PATH (%d). %s takes precedence.\n", len(pwPaths), pwPaths[0])
-				}
+			var warnings []string
+			if len(pwPaths) > 1 {
+				warnings = append(warnings, fmt.Sprintf("Multiple pw installations found on PATH (%d). %s takes precedence.", len(pwPaths), pwPaths[0]))
 			}
-			fmt.Fprintln(out)
 
 			managers := reg.All()
 			rows := make([]doctorRow, len(managers))
@@ -104,14 +128,16 @@ func newDoctorCmd() *cobra.Command {
 				go func(idx int, mgr pm.Manager) {
 					defer wg.Done()
 					name := mgr.Name()
+					disabled := reg.IsDisabled(name)
+					avail := false
 					status := "Not Found"
 					binPath := "-"
 					ver := "-"
-					if reg.IsDisabled(name) {
+					if disabled {
 						status = "Disabled (config)"
 					} else {
 						probeCtx, cancel := context.WithTimeout(cmd.Context(), doctorProbeTimeout)
-						avail := mgr.IsAvailable(probeCtx)
+						avail = mgr.IsAvailable(probeCtx)
 						if avail {
 							status = "Available"
 							if loc, ok := mgr.(pm.Locator); ok {
@@ -126,10 +152,12 @@ func newDoctorCmd() *cobra.Command {
 						cancel()
 					}
 					rows[idx] = doctorRow{
-						name:    name,
-						status:  status,
-						version: ver,
-						path:    binPath,
+						name:      name,
+						status:    status,
+						available: avail,
+						disabled:  disabled,
+						version:   ver,
+						path:      binPath,
 					}
 				}(i, m)
 			}
@@ -150,6 +178,55 @@ func newDoctorCmd() *cobra.Command {
 				}
 			}
 
+			if asJSON {
+				managers := make([]doctorManagerJSON, 0, len(rows))
+				for _, r := range rows {
+					item := doctorManagerJSON{
+						Name:      r.name,
+						Status:    r.status,
+						Available: r.available,
+						Disabled:  r.disabled,
+					}
+					if r.version != "" && r.version != "-" {
+						item.Version = r.version
+					}
+					if r.path != "" && r.path != "-" {
+						item.Executable = r.path
+					}
+					managers = append(managers, item)
+				}
+				payload := doctorJSONOutput{
+					SchemaVersion: upgrade.CurrentSchemaVersion,
+					Version:       version,
+					OS:            runtime.GOOS,
+					Arch:          runtime.GOARCH,
+					GoVersion:     runtime.Version(),
+					Config: doctorConfigJSON{
+						ConfigFile:     cfgPath,
+						UpdateCache:    cachePath,
+						PinnedPackages: pinnedCount,
+						PathBinaries:   pwPaths,
+						Warnings:       warnings,
+					},
+					Managers: managers,
+				}
+				return encodeIndentedJSON(out, payload)
+			}
+
+			fmt.Fprintf(out, "Patchwork %s (%s/%s)\n\n", version, runtime.GOOS, runtime.GOARCH)
+			fmt.Fprintf(out, "Configuration:\n")
+			fmt.Fprintf(out, "  Config File:     %s\n", cfgPath)
+			fmt.Fprintf(out, "  Update Cache:    %s\n", cachePath)
+			fmt.Fprintf(out, "  Pinned Packages: %d\n", pinnedCount)
+
+			if len(pwPaths) > 0 {
+				fmt.Fprintf(out, "  PATH Binaries:   %s\n", strings.Join(pwPaths, ", "))
+				for _, w := range warnings {
+					fmt.Fprintf(out, "  Warning: %s\n", w)
+				}
+			}
+			fmt.Fprintln(out)
+
 			fmt.Fprintf(out, "Package Managers:\n")
 			hdrFmt := fmt.Sprintf("  %%-%ds   %%-%ds   %%-%ds   %%s\n", maxName, maxStatus, maxVer)
 			fmt.Fprintf(out, hdrFmt, "Manager", "Status", "Version", "Executable")
@@ -160,4 +237,7 @@ func newDoctorCmd() *cobra.Command {
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVar(&asJSON, "json", false, "Output diagnostics as JSON")
+	return cmd
 }

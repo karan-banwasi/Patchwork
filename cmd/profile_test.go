@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
@@ -368,5 +369,133 @@ pin "npm:tsx" reason="hold"
 	_ = json.Unmarshal(stdout.Bytes(), &out2)
 	if out2.PinsRestored != 0 {
 		t.Errorf("expected second identical import PinsRestored=0, got %d", out2.PinsRestored)
+	}
+}
+
+type deadlineInspectManager struct {
+	mockProfileManager
+	observedRemaining time.Duration
+}
+
+func (m *deadlineInspectManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, error) {
+	if dl, ok := ctx.Deadline(); ok {
+		m.observedRemaining = time.Until(dl)
+	}
+	return m.installed, nil
+}
+
+func TestExportCmd_TimeoutFlagAndConfigDefault(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("PATCHWORK_CONFIG", cfgPath)
+
+	cfg := &config.Config{}
+	if err := cfg.Set("defaults.timeout", "15s"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cfg.SaveTo(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := &deadlineInspectManager{
+		mockProfileManager: mockProfileManager{name: "npm", available: true},
+	}
+	registryOverride = pm.NewRegistry(mgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	var stdout, stderr bytes.Buffer
+	root := NewRootCmd()
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	root.SetArgs([]string{"export"})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("export with defaults.timeout failed: %v", err)
+	}
+	if mgr.observedRemaining <= 0 || mgr.observedRemaining > 16*time.Second {
+		t.Errorf("expected ~15s deadline from defaults.timeout, got %v", mgr.observedRemaining)
+	}
+
+	mgr.observedRemaining = 0
+	stdout.Reset()
+	root2 := NewRootCmd()
+	root2.SetOut(&stdout)
+	root2.SetErr(&stderr)
+	root2.SetArgs([]string{"export", "--timeout", "7s"})
+	if err := root2.Execute(); err != nil {
+		t.Fatalf("export --timeout 7s failed: %v", err)
+	}
+	if mgr.observedRemaining <= 0 || mgr.observedRemaining > 8*time.Second {
+		t.Errorf("expected ~7s deadline from --timeout 7s, got %v", mgr.observedRemaining)
+	}
+}
+
+func TestImportCmd_CrossOSFilteringMappingAndSkipUnavailable(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("PATCHWORK_CONFIG", cfgPath)
+
+	wgMgr := &mockProfileManager{name: "winget", available: true}
+	npmMgr := &mockProfileManager{name: "npm", available: true}
+	cargoMgr := &mockProfileManager{name: "cargo", available: true}
+	unavailMgr := &mockProfileManager{name: "apt", available: false}
+
+	registryOverride = pm.NewRegistry(wgMgr, npmMgr, cargoMgr, unavailMgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	dsl := `brew "Git.Git"
+npm "typescript"
+cargo "ripgrep"
+apt "curl"
+unknownpm "foo"
+pin "brew:Git.Git"
+`
+	patchPath := filepath.Join(t.TempDir(), "Patchfile")
+	if err := os.WriteFile(patchPath, []byte(dsl), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	root := NewRootCmd()
+	root.SetOut(&stdout)
+	root.SetErr(&stderr)
+	root.SetArgs([]string{
+		"import", patchPath,
+		"--map-manager", "brew=winget",
+		"--exclude-manager", "cargo",
+		"--skip-unavailable",
+		"--json",
+	})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("cross-OS import failed: %v\nstderr=%s", err, stderr.String())
+	}
+
+	var out importJSONOutput
+	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
+		t.Fatalf("unmarshal import JSON failed: %v\n%s", err, stdout.String())
+	}
+	if out.Summary.Installed != 2 || out.Summary.Skipped != 2 || out.Summary.Failed != 0 || out.PinsRestored != 1 {
+		t.Errorf("unexpected cross-OS import summary: %+v", out)
+	}
+	if len(wgMgr.calls) != 1 || wgMgr.calls[0].id != "Git.Git" {
+		t.Errorf("expected brew->winget mapped install for Git.Git, got %+v", wgMgr.calls)
+	}
+	if len(npmMgr.calls) != 1 || npmMgr.calls[0].id != "typescript" {
+		t.Errorf("expected npm install for typescript, got %+v", npmMgr.calls)
+	}
+	if len(cargoMgr.calls) != 0 {
+		t.Errorf("expected cargo to be excluded, got %+v", cargoMgr.calls)
+	}
+
+	loadedCfg, err := config.LoadFrom(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loadedCfg.Pins) != 1 || loadedCfg.Pins[0].Manager != "winget" {
+		t.Errorf("expected remapped pin manager winget, got %+v", loadedCfg.Pins)
+	}
+
+	// Invalid --map-manager syntax
+	badCmd := NewRootCmd()
+	badCmd.SetArgs([]string{"import", patchPath, "--map-manager", "broken"})
+	if err := badCmd.Execute(); err == nil || !strings.Contains(err.Error(), "invalid --map-manager") {
+		t.Errorf("expected invalid --map-manager error, got: %v", err)
 	}
 }

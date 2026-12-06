@@ -4,15 +4,35 @@ Generate shell completion script
 
 ### Synopsis
 
-To load completions in PowerShell:
+Generate shell completion scripts for PowerShell, Bash, Zsh, or Fish.
 
+PowerShell:
   pw completion powershell | Out-String | Invoke-Expression
 
-To load completions for every new session, add the output to your PowerShell $PROFILE:
-
+  # Persist across sessions:
   pw completion powershell >> $PROFILE
 
-Note: Package ID completions read from the local cache updated by 'pw check'.
+Bash:
+  source <(pw completion bash)
+
+  # Persist across sessions (Linux):
+  pw completion bash | sudo tee /etc/bash_completion.d/pw > /dev/null
+  # Persist across sessions (macOS Homebrew):
+  pw completion bash > $(brew --prefix)/etc/bash_completion.d/pw
+
+Zsh:
+  source <(pw completion zsh)
+
+  # Persist across sessions (add to fpath, then run compinit):
+  pw completion zsh > "${fpath[1]}/_pw"
+
+Fish:
+  pw completion fish | source
+
+  # Persist across sessions:
+  pw completion fish > ~/.config/fish/completions/pw.fish
+
+Note: Package ID completions read strictly from the local cache updated by 'pw check' and upgrade history in 'history.jsonl'.
 
 
 ```

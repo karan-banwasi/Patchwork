@@ -14,6 +14,7 @@ pw version [flags]
 
 ```
   -h, --help   help for version
+      --json   Output version and build information as JSON
 ```
 
 ### SEE ALSO

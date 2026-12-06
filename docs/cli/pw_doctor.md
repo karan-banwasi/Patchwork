@@ -14,6 +14,7 @@ pw doctor [flags]
 
 ```
   -h, --help   help for doctor
+      --json   Output diagnostics as JSON
 ```
 
 ### SEE ALSO

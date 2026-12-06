@@ -163,3 +163,38 @@ func TestSplitCommandArgs(t *testing.T) {
 		t.Errorf("expected error on unterminated quote")
 	}
 }
+
+func TestConfigUnsetCmd(t *testing.T) {
+	tmpCfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("PATCHWORK_CONFIG", tmpCfg)
+
+	var buf bytes.Buffer
+	cmd := NewRootCmd()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"config", "set", "defaults.no_refresh", "true"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config set failed: %v", err)
+	}
+
+	buf.Reset()
+	cmd = NewRootCmd()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"config", "unset", "defaults.no_refresh"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config unset failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), "Unset defaults.no_refresh") {
+		t.Errorf("unexpected unset output: %q", buf.String())
+	}
+
+	buf.Reset()
+	cmd = NewRootCmd()
+	cmd.SetOut(&buf)
+	cmd.SetArgs([]string{"config", "get", "defaults.no_refresh"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("config get failed: %v", err)
+	}
+	if !strings.Contains(buf.String(), "<not set>") {
+		t.Errorf("expected <not set> after unset, got: %q", buf.String())
+	}
+}

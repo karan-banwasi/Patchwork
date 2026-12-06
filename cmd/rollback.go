@@ -40,9 +40,10 @@ func newRollbackCmd() *cobra.Command {
 	}
 
 	cmd := &cobra.Command{
-		Use:   "rollback [package-id...]",
-		Short: "Roll back upgraded packages to a previous version",
-		Long:  `Roll back one or more packages to their previous version recorded in upgrade history, or to an explicit version with --to.`,
+		Use:               "rollback [package-id...]",
+		Short:             "Roll back upgraded packages to a previous version",
+		Long:              `Roll back one or more packages to their previous version recorded in upgrade history, or to an explicit version with --to.`,
+		ValidArgsFunction: completeRollbackPackageIDs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validateRollbackFlags(opts, args); err != nil {
 				return err
@@ -211,6 +212,7 @@ func newRollbackCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.acceptAgreements, "accept-agreements", true, "Automatically accept winget source and package license agreements")
 	cmd.Flags().BoolVar(&opts.trustRepository, "trust-repository", false, "Pass -TrustRepository when rolling back PowerShell PSResource modules")
 	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)
+	_ = cmd.RegisterFlagCompletionFunc("run", completeRollbackRunIDs)
 
 	return cmd
 }

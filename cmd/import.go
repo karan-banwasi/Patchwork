@@ -17,7 +17,10 @@ import (
 )
 
 type importOptions struct {
-	manager          string
+	managers         []string
+	excludeManagers  []string
+	mapManagers      []string
+	skipUnavailable  bool
 	dryRun           bool
 	skipExisting     bool
 	json             bool
@@ -115,34 +118,76 @@ func newImportCmd() *cobra.Command {
 				TrustRepository:  opts.trustRepository,
 			})
 
-			var targetMgrName string
-			if opts.manager != "" {
-				mgr, err := resolveManager(ctx, registry, opts.manager, true, true)
-				if err != nil {
-					return err
-				}
-				targetMgrName = mgr.Name()
-			}
-
 			resolveMgrName := func(raw string) string {
 				if m, ok := registry.GetManager(raw); ok {
-					return m.Name()
+					return strings.ToLower(m.Name())
 				}
 				return strings.ToLower(strings.TrimSpace(raw))
 			}
 
-			var packages []profile.ProfilePackage
-			for _, pkg := range prof.Packages {
-				if targetMgrName != "" && !strings.EqualFold(resolveMgrName(pkg.Manager), targetMgrName) {
+			mgrMap, err := parseManagerMappings(opts.mapManagers, resolveMgrName)
+			if err != nil {
+				return err
+			}
+
+			includeSet := make(map[string]bool)
+			for _, rawMgr := range opts.managers {
+				trimmed := strings.TrimSpace(rawMgr)
+				if trimmed == "" {
 					continue
 				}
+				if !opts.skipUnavailable {
+					mgr, err := resolveManager(ctx, registry, trimmed, true, true)
+					if err != nil {
+						return err
+					}
+					includeSet[strings.ToLower(mgr.Name())] = true
+				} else {
+					includeSet[resolveMgrName(trimmed)] = true
+				}
+			}
+
+			excludeSet := make(map[string]bool)
+			for _, rawMgr := range opts.excludeManagers {
+				trimmed := strings.TrimSpace(rawMgr)
+				if trimmed == "" {
+					continue
+				}
+				excludeSet[resolveMgrName(trimmed)] = true
+			}
+
+			applyMapping := func(raw string) string {
+				canon := resolveMgrName(raw)
+				if mapped, ok := mgrMap[canon]; ok {
+					return mapped
+				}
+				return canon
+			}
+
+			var packages []profile.ProfilePackage
+			for _, pkg := range prof.Packages {
+				effMgr := applyMapping(pkg.Manager)
+				if len(includeSet) > 0 && !includeSet[effMgr] {
+					continue
+				}
+				if excludeSet[effMgr] {
+					continue
+				}
+				pkg.Manager = effMgr
 				packages = append(packages, pkg)
 			}
 
 			var pins []config.PinEntry
 			for _, pin := range prof.Pins {
-				if targetMgrName != "" && pin.Manager != "" && !strings.EqualFold(resolveMgrName(pin.Manager), targetMgrName) {
-					continue
+				if pin.Manager != "" {
+					effMgr := applyMapping(pin.Manager)
+					if len(includeSet) > 0 && !includeSet[effMgr] {
+						continue
+					}
+					if excludeSet[effMgr] {
+						continue
+					}
+					pin.Manager = effMgr
 				}
 				pins = append(pins, pin)
 			}
@@ -225,14 +270,15 @@ func newImportCmd() *cobra.Command {
 				}
 				mgr, exists := registry.GetManager(pkg.Manager)
 				if !exists {
-					if opts.dryRun {
+					msg := fmt.Sprintf("unknown package manager %q", pkg.Manager)
+					if opts.skipUnavailable || opts.dryRun {
 						skippedCount++
 						results = append(results, importResultItem{
 							Manager: pkg.Manager,
 							ID:      pkg.ID,
 							Version: pkg.Version,
 							Status:  "skipped",
-							Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
+							Error:   msg,
 						})
 					} else {
 						failedCount++
@@ -241,7 +287,7 @@ func newImportCmd() *cobra.Command {
 							ID:      pkg.ID,
 							Version: pkg.Version,
 							Status:  "failed",
-							Error:   fmt.Sprintf("unknown package manager %q", pkg.Manager),
+							Error:   msg,
 						})
 					}
 					continue
@@ -249,25 +295,15 @@ func newImportCmd() *cobra.Command {
 
 				canonName := mgr.Name()
 				if registry.IsDisabled(canonName) {
-					failedCount++
-					results = append(results, importResultItem{
-						Manager: canonName,
-						ID:      pkg.ID,
-						Version: pkg.Version,
-						Status:  "failed",
-						Error:   fmt.Sprintf("package manager %q is disabled in configuration", canonName),
-					})
-					continue
-				}
-				if !mgr.IsAvailable(ctx) {
-					if opts.dryRun {
+					msg := fmt.Sprintf("package manager %q is disabled in configuration", canonName)
+					if opts.skipUnavailable {
 						skippedCount++
 						results = append(results, importResultItem{
 							Manager: canonName,
 							ID:      pkg.ID,
 							Version: pkg.Version,
 							Status:  "skipped",
-							Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
+							Error:   msg,
 						})
 					} else {
 						failedCount++
@@ -276,7 +312,30 @@ func newImportCmd() *cobra.Command {
 							ID:      pkg.ID,
 							Version: pkg.Version,
 							Status:  "failed",
-							Error:   fmt.Sprintf("package manager %q is not installed or available on this system", canonName),
+							Error:   msg,
+						})
+					}
+					continue
+				}
+				if !mgr.IsAvailable(ctx) {
+					msg := fmt.Sprintf("package manager %q is not installed or available on this system", canonName)
+					if opts.skipUnavailable || opts.dryRun {
+						skippedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "skipped",
+							Error:   msg,
+						})
+					} else {
+						failedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "failed",
+							Error:   msg,
 						})
 					}
 					continue
@@ -376,15 +435,36 @@ func newImportCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&opts.manager, "manager", "m", "", "Import packages only for a specific package manager")
+	cmd.Flags().StringSliceVarP(&opts.managers, "manager", "m", nil, "Import packages only for specific package manager(s)")
+	cmd.Flags().StringSliceVar(&opts.excludeManagers, "exclude-manager", nil, "Exclude packages from specific package manager(s) during import")
+	cmd.Flags().StringSliceVar(&opts.mapManagers, "map-manager", nil, "Remap package manager names during import (e.g. brew=winget)")
+	cmd.Flags().BoolVar(&opts.skipUnavailable, "skip-unavailable", false, "Skip packages whose manager is unavailable or unsupported on this platform instead of failing")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Preview packages and pins that would be imported without modifying the system")
 	cmd.Flags().BoolVar(&opts.skipExisting, "skip-existing", true, "Skip packages that are already installed")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "Output import results as JSON")
 	cmd.Flags().BoolVar(&opts.acceptAgreements, "accept-agreements", true, "Automatically accept winget source and package license agreements")
 	cmd.Flags().BoolVar(&opts.trustRepository, "trust-repository", false, "Pass -TrustRepository when installing PowerShell PSResource modules")
 	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)
+	_ = cmd.RegisterFlagCompletionFunc("exclude-manager", completeManagerNames)
 
 	return cmd
+}
+
+func parseManagerMappings(mappings []string, resolve func(string) string) (map[string]string, error) {
+	if len(mappings) == 0 {
+		return nil, nil
+	}
+	res := make(map[string]string, len(mappings))
+	for _, raw := range mappings {
+		fromRaw, toRaw, ok := strings.Cut(raw, "=")
+		from := strings.TrimSpace(fromRaw)
+		to := strings.TrimSpace(toRaw)
+		if !ok || from == "" || to == "" {
+			return nil, fmt.Errorf("invalid --map-manager mapping %q (expected <from>=<to>)", raw)
+		}
+		res[resolve(from)] = resolve(to)
+	}
+	return res, nil
 }
 
 func renderImportSummary(out io.Writer, results []importResultItem, pinsRestored int, dryRun bool, installed, skipped, failed, wouldInstall int) {

@@ -22,6 +22,7 @@ type exportOptions struct {
 	includeVersions bool
 	includePins     bool
 	json            bool
+	timeout         time.Duration
 }
 
 func newExportCmd() *cobra.Command {
@@ -42,6 +43,10 @@ func newExportCmd() *cobra.Command {
 			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
 			if cfgErr != nil {
 				return fmt.Errorf("failed to load configuration: %w", cfgErr)
+			}
+			hydrateCommonDefaults(cmd, cfg, &opts.timeout, nil, nil, nil)
+			if opts.timeout > 0 {
+				registry.FetchTimeout = opts.timeout
 			}
 			configureRegistryIO(registry, cmd.InOrStdin(), io.Discard, errOut)
 
@@ -186,6 +191,7 @@ func newExportCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.includeVersions, "include-versions", false, "Include installed package versions in the exported profile")
 	cmd.Flags().BoolVar(&opts.includePins, "include-pins", true, "Include configured package pins in the exported profile")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "Output exported profile in JSON format")
+	cmd.Flags().DurationVar(&opts.timeout, "timeout", 0, "Per-package-manager timeout (e.g. 30s, 2m)")
 	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)
 
 	return cmd

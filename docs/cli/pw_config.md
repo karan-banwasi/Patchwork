@@ -19,4 +19,5 @@ View, set, and edit configuration settings for Patchwork, including default flag
 * [pw config get](pw_config_get.md)	 - Get the value of a configuration key
 * [pw config list](pw_config_list.md)	 - Display full configuration
 * [pw config set](pw_config_set.md)	 - Set the value of a configuration key
+* [pw config unset](pw_config_unset.md)	 - Unset a configuration key back to its default
 
