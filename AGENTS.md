@@ -15,8 +15,8 @@ Patchwork is a cross-platform CLI utility designed to iterate through packages t
    - **macOS / Linux**: Homebrew (`brew`) for formulae and casks.
    - **macOS**: Mac App Store (`mas`).
    - **Linux**: APT (`apt`), DNF (`dnf`), Pacman (`pacman`), Zypper (`zypper`), Flatpak (`flatpak`), Snap (`snap`).
-   - **Windows**: Winget (`winget`), Scoop (`scoop`), Chocolatey (`choco`), and PowerShell PSResource (`psresource`).
-   - **Cross-Platform**: npm Global (`npm`), pnpm Global (`pnpm`), Bun Global (`bun`), .NET Global Tools (`dotnet`), uv Python Tools (`uv`), pipx Python Apps (`pipx`), Rust Cargo Crates (`cargo`), Rustup Toolchains (`rustup`), RubyGems (`gem`), mise (`mise`), asdf (`asdf`), VS Code Extensions (`vscode`).
+   - **Windows**: Winget (`winget`), Scoop (`scoop`), Chocolatey (`choco`).
+   - **Cross-Platform**: PowerShell PSResource (`psresource`), npm Global (`npm`), pnpm Global (`pnpm`), Bun Global (`bun`), .NET Global Tools (`dotnet`), uv Python Tools (`uv`), pipx Python Apps (`pipx`), Rust Cargo Crates (`cargo`), Rustup Toolchains (`rustup`), RubyGems (`gem`), mise (`mise`), asdf (`asdf`), VS Code Extensions (`vscode`).
 2. **Platform Awareness**: The CLI automatically filters and detects package managers appropriate for the host OS via build tags and runtime availability probes.
 3. **Interactive Selection & Batching**: Provides an interactive arrow-key/spacebar checkbox selector (`↑`/`↓`, `Space` to toggle, `→` all, `←` none, `Enter` to confirm) keyed internally by index. Supports detailed bulk upgrades for managers that support it (e.g. Chocolatey).
 4. **Command Pipeline**: Structured `plan` / `execute` pipeline (`internal/upgrade`) featuring dry-run simulation, deferral of self-updating shells/terminals, pin enforcement, policy filtering (`--exclude`, `--level`), changelog previews (`--changelog`), and bounded cross-manager parallelism (`-j`/`--concurrency`).

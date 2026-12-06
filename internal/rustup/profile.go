@@ -66,13 +66,23 @@ func parseRustupToolchainList(output string) []pm.InstalledPackage {
 	return pkgs
 }
 
-// InstallPackage installs a Rustup toolchain via `rustup toolchain install <id>`.
+// InstallPackage installs a Rustup toolchain via `rustup toolchain install <spec>`.
+// When version is non-empty, it resolves the versioned toolchain (preserving any host triple in id).
 func (r *RustupManager) InstallPackage(ctx context.Context, id, version string) error {
 	if err := r.ValidateID(id); err != nil {
 		return err
 	}
 	if err := pm.ValidateOptionalVersion(version); err != nil {
 		return err
+	}
+
+	target := id
+	if version != "" {
+		spec, err := resolveToolchainVersionSpec(id, version)
+		if err != nil {
+			return err
+		}
+		target = spec
 	}
 
 	exe, err := r.Path()
@@ -92,8 +102,8 @@ func (r *RustupManager) InstallPackage(ctx context.Context, id, version string) 
 		stderr = io.Discard
 	}
 
-	if err := runner.Run(ctx, exe, []string{"toolchain", "install", id}, r.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("rustup toolchain install failed for %s: %w", id, err)
+	if err := runner.Run(ctx, exe, []string{"toolchain", "install", target}, r.stdin, stdout, stderr); err != nil {
+		return fmt.Errorf("rustup toolchain install failed for %s: %w", target, err)
 	}
 	return nil
 }

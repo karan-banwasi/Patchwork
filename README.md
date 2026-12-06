@@ -28,7 +28,7 @@ Patchwork automatically detects which package managers are installed on your sys
 | **Winget** | Windows | `winget` | `winget upgrade` | `winget upgrade --id <id> --exact` |
 | **Scoop** | Windows | `scoop` | `scoop update` + `scoop status` | `scoop update <id>` |
 | **Chocolatey** | Windows | `choco` (or `chocolatey`) | `choco outdated --limit-output` | `choco upgrade <id> -y --no-progress` |
-| **PowerShell Modules** | Windows | `psresource` (or `psresourceget`, `powershell`) | `Get-InstalledPSResource` + `Find-PSResource` | `Update-PSResource -Name <id>` |
+| **PowerShell Modules** | Windows, macOS, Linux | `psresource` (or `psresourceget`, `powershell`) | `Get-InstalledPSResource` + `Find-PSResource` | `Update-PSResource -Name <id>` |
 | **APT** | Linux | `apt` (or `apt-get`, `debian`, `ubuntu`) | `apt list --upgradable` | `apt-get install --only-upgrade -y <id...>` |
 | **DNF** | Linux | `dnf` (or `yum`, `fedora`, `rhel`) | `dnf check-update --quiet` | `dnf upgrade -y <id...>` |
 | **Pacman** | Linux | `pacman` (or `arch`) | `checkupdates` / `pacman -Qu` | `pacman -Syu --noconfirm` |
@@ -304,7 +304,7 @@ pw upgrade --all --include-pinned
 # Disable automatic acceptance of Winget source/package agreements:
 pw upgrade --all --accept-agreements=false
 
-# Pass -TrustRepository when upgrading untrusted PowerShell PSResource feeds (Windows):
+# Pass -TrustRepository when upgrading untrusted PowerShell PSResource feeds:
 pw upgrade PSReadLine --trust-repository
 ```
 

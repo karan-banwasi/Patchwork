@@ -1,6 +1,7 @@
 package snap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -66,6 +67,15 @@ func TestSnap_InstallPackage(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(mock.ranArgs, " "), "install firefox") {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
+	}
+
+	var errBuf bytes.Buffer
+	mgr.SetIO(nil, nil, &errBuf)
+	if err := mgr.InstallPackage(context.Background(), "firefox", "126.0-2"); err != nil {
+		t.Fatalf("InstallPackage with version failed: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "versioned install (126.0-2) is not supported") {
+		t.Errorf("expected stderr warning when version is non-empty, got: %q", errBuf.String())
 	}
 
 	if err := mgr.InstallPackage(context.Background(), "-bad", ""); err == nil {

@@ -182,3 +182,11 @@ func TestPSResourceManager_BulkAndDetailed(t *testing.T) {
 		t.Errorf("expected -TrustRepository in script block, got: %s", mock.calls[0][3])
 	}
 }
+
+func TestPSResourceManager_IsAvailable_AbsentPwsh(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	mgr := NewPSResourceManager()
+	if mgr.IsAvailable(context.Background()) {
+		t.Errorf("expected IsAvailable to return false when pwsh is absent from PATH")
+	}
+}

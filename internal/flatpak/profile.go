@@ -60,7 +60,24 @@ func parseFlatpakInstalled(output string) []pm.InstalledPackage {
 	return pkgs
 }
 
+func isFlatpakCommitHash(v string) bool {
+	if len(v) != 64 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
 // InstallPackage installs a Flatpak application via `flatpak install -y <id>`.
+// When version is a 64-character OSTree commit hash, it switches to that commit via
+// `flatpak update -y --commit=<version> <id>`. Otherwise, a non-empty semver emits an
+// explicit warning and installs the latest available build.
 func (f *FlatpakManager) InstallPackage(ctx context.Context, id, version string) error {
 	if err := f.ValidateID(id); err != nil {
 		return err
@@ -86,8 +103,18 @@ func (f *FlatpakManager) InstallPackage(ctx context.Context, id, version string)
 		stderr = io.Discard
 	}
 
+	if version != "" && !isFlatpakCommitHash(version) {
+		fmt.Fprintf(stderr, "Warning: [flatpak] versioned install (%s) is not supported; installing latest version of %s\n", version, id)
+	}
+
 	if err := runner.Run(ctx, exe, []string{"install", "-y", id}, f.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("flatpak install failed for %s: %w", id, err)
+	}
+
+	if isFlatpakCommitHash(version) {
+		if err := runner.Run(ctx, exe, []string{"update", "-y", "--commit=" + version, id}, f.stdin, stdout, stderr); err != nil {
+			return fmt.Errorf("flatpak checkout commit %s failed for %s: %w", version, id, err)
+		}
 	}
 	return nil
 }

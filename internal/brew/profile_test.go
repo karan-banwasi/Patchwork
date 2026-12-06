@@ -1,6 +1,7 @@
 package brew
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -67,11 +68,16 @@ func TestBrew_InstallPackage(t *testing.T) {
 	mgr.exePath = "/opt/homebrew/bin/brew"
 	mgr.runner = mock
 
+	var errBuf bytes.Buffer
+	mgr.SetIO(nil, nil, &errBuf)
 	if err := mgr.InstallPackage(context.Background(), "git", "2.45.0"); err != nil {
 		t.Fatalf("InstallPackage failed: %v", err)
 	}
 	if strings.Join(mock.ranArgs, " ") != "install git" {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
+	}
+	if !strings.Contains(errBuf.String(), "versioned install (2.45.0) is not supported") {
+		t.Errorf("expected stderr warning when version is non-empty, got: %q", errBuf.String())
 	}
 
 	if err := mgr.InstallPackage(context.Background(), "-bad", ""); err == nil {

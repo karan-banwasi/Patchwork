@@ -1,6 +1,7 @@
 package mas
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -66,6 +67,15 @@ func TestMas_InstallPackage(t *testing.T) {
 	}
 	if strings.Join(mock.ranArgs, " ") != "install 497799835" {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
+	}
+
+	var errBuf bytes.Buffer
+	mgr.SetIO(nil, nil, &errBuf)
+	if err := mgr.InstallPackage(context.Background(), "497799835", "15.4"); err != nil {
+		t.Fatalf("InstallPackage with version failed: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "versioned install (15.4) is not supported") {
+		t.Errorf("expected stderr warning when version is non-empty, got: %q", errBuf.String())
 	}
 
 	if err := mgr.InstallPackage(context.Background(), "xcode", ""); err == nil {

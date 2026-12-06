@@ -129,6 +129,10 @@ func (b *BrewManager) InstallPackage(ctx context.Context, id, version string) er
 		stderr = io.Discard
 	}
 
+	if version != "" {
+		fmt.Fprintf(stderr, "Warning: [brew] versioned install (%s) is not supported; installing latest version of %s\n", version, id)
+	}
+
 	if err := runner.Run(ctx, exe, []string{"install", id}, b.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("brew install failed for %s: %w", id, err)
 	}
