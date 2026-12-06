@@ -14,13 +14,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*PnpmManager)(nil)
-	_ pm.Locator             = (*PnpmManager)(nil)
-	_ pm.Cleaner             = (*PnpmManager)(nil)
-	_ pm.BulkUpgrader        = (*PnpmManager)(nil)
-	_ pm.IOConfigurable      = (*PnpmManager)(nil)
-	_ pm.OfflineConfigurable = (*PnpmManager)(nil)
-	_ pm.NetworkDependent    = (*PnpmManager)(nil)
+	_ pm.Manager              = (*PnpmManager)(nil)
+	_ pm.Locator              = (*PnpmManager)(nil)
+	_ pm.Cleaner              = (*PnpmManager)(nil)
+	_ pm.BulkUpgrader         = (*PnpmManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*PnpmManager)(nil)
+	_ pm.IOConfigurable       = (*PnpmManager)(nil)
+	_ pm.OfflineConfigurable  = (*PnpmManager)(nil)
+	_ pm.NetworkDependent     = (*PnpmManager)(nil)
 )
 
 // PnpmManager implements the pm.Manager interface for pnpm global packages.
@@ -147,6 +148,11 @@ func (p *PnpmManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("pnpm update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple global pnpm packages and reports per-package outcomes.
+func (p *PnpmManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, p.ValidateID, p.UpgradePackages, p.UpgradePackage)
 }
 
 func isPnpmNoPkgManifest(errMsg string) bool {

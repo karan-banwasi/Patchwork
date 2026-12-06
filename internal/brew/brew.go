@@ -17,13 +17,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*BrewManager)(nil)
-	_ pm.Locator             = (*BrewManager)(nil)
-	_ pm.Cleaner             = (*BrewManager)(nil)
-	_ pm.Refresher           = (*BrewManager)(nil)
-	_ pm.BulkUpgrader        = (*BrewManager)(nil)
-	_ pm.OfflineConfigurable = (*BrewManager)(nil)
-	_ pm.IOConfigurable      = (*BrewManager)(nil)
+	_ pm.Manager              = (*BrewManager)(nil)
+	_ pm.Locator              = (*BrewManager)(nil)
+	_ pm.Cleaner              = (*BrewManager)(nil)
+	_ pm.Refresher            = (*BrewManager)(nil)
+	_ pm.BulkUpgrader         = (*BrewManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*BrewManager)(nil)
+	_ pm.OfflineConfigurable  = (*BrewManager)(nil)
+	_ pm.IOConfigurable       = (*BrewManager)(nil)
 )
 
 // BrewManager implements the pm.Manager interface for Homebrew formulas and casks.
@@ -165,6 +166,11 @@ func (b *BrewManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("brew upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple Homebrew packages and reports per-package outcomes.
+func (b *BrewManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, b.ValidateID, b.UpgradePackages, b.UpgradePackage)
 }
 
 func (b *BrewManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

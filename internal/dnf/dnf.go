@@ -18,14 +18,15 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*DnfManager)(nil)
-	_ pm.Locator             = (*DnfManager)(nil)
-	_ pm.Cleaner             = (*DnfManager)(nil)
-	_ pm.Refresher           = (*DnfManager)(nil)
-	_ pm.BulkUpgrader        = (*DnfManager)(nil)
-	_ pm.OfflineConfigurable = (*DnfManager)(nil)
-	_ pm.IOConfigurable      = (*DnfManager)(nil)
-	_ pm.TimeoutProvider     = (*DnfManager)(nil)
+	_ pm.Manager              = (*DnfManager)(nil)
+	_ pm.Locator              = (*DnfManager)(nil)
+	_ pm.Cleaner              = (*DnfManager)(nil)
+	_ pm.Refresher            = (*DnfManager)(nil)
+	_ pm.BulkUpgrader         = (*DnfManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*DnfManager)(nil)
+	_ pm.OfflineConfigurable  = (*DnfManager)(nil)
+	_ pm.IOConfigurable       = (*DnfManager)(nil)
+	_ pm.TimeoutProvider      = (*DnfManager)(nil)
 )
 
 // DnfManager implements the pm.Manager interface for Fedora/RHEL DNF packages.
@@ -195,6 +196,11 @@ func (d *DnfManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("dnf upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple DNF packages and reports per-package outcomes.
+func (d *DnfManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, d.ValidateID, d.UpgradePackages, d.UpgradePackage)
 }
 
 func parseInstalledRPMOutput(output string) map[string]string {

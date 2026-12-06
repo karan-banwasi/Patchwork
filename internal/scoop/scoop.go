@@ -16,13 +16,15 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*ScoopManager)(nil)
-	_ pm.Locator             = (*ScoopManager)(nil)
-	_ pm.Cleaner             = (*ScoopManager)(nil)
-	_ pm.Deferrer            = (*ScoopManager)(nil)
-	_ pm.Refresher           = (*ScoopManager)(nil)
-	_ pm.OfflineConfigurable = (*ScoopManager)(nil)
-	_ pm.IOConfigurable      = (*ScoopManager)(nil)
+	_ pm.Manager              = (*ScoopManager)(nil)
+	_ pm.Locator              = (*ScoopManager)(nil)
+	_ pm.Cleaner              = (*ScoopManager)(nil)
+	_ pm.Deferrer             = (*ScoopManager)(nil)
+	_ pm.Refresher            = (*ScoopManager)(nil)
+	_ pm.BulkUpgrader         = (*ScoopManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*ScoopManager)(nil)
+	_ pm.OfflineConfigurable  = (*ScoopManager)(nil)
+	_ pm.IOConfigurable       = (*ScoopManager)(nil)
 )
 
 // ScoopManager implements the pm.Manager interface for Scoop package manager.

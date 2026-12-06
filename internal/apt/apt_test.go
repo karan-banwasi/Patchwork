@@ -215,3 +215,33 @@ func TestAptManager_OfflineMode(t *testing.T) {
 		t.Errorf("expected local apt list --upgradable in offline mode, got: %v", ranArgs)
 	}
 }
+
+func TestAptManager_UpgradePackagesDetailed_PartialFailure(t *testing.T) {
+	var calls [][]string
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt-get"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			calls = append(calls, append([]string(nil), args...))
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "curl git") {
+				return errors.New("exit status 100")
+			}
+			if strings.HasSuffix(joined, " git") {
+				return errors.New("exit status 100")
+			}
+			return nil
+		},
+	}
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"curl", "git"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+	if len(calls) != 3 {
+		t.Errorf("expected 1 bulk + 2 fallback calls, got %d", len(calls))
+	}
+}

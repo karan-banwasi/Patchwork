@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
+	"github.com/karan-banwasi/patchwork/internal/history"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
 )
@@ -703,5 +705,76 @@ func TestUpgradeCmd_MediumValidationDedupAndPinMessage(t *testing.T) {
 	err := pinErrCmd.Execute()
 	if err == nil || !strings.Contains(err.Error(), "Git.Git") || strings.Contains(err.Error(), "Missing.Pkg") {
 		t.Errorf("expected pinned error mentioning only Git.Git, got: %v", err)
+	}
+}
+
+type mockDetailedBulkCmdManager struct {
+	mockUpgradeManager
+}
+
+func (m *mockDetailedBulkCmdManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, m.ValidateID,
+		func(context.Context, []string) error { return errors.New("bulk failed") },
+		func(_ context.Context, id string) error {
+			if id == "bad.pkg" {
+				return errors.New("bad.pkg failed")
+			}
+			m.upgradedIDs = append(m.upgradedIDs, id)
+			return nil
+		},
+	)
+}
+
+func TestUpgradeCmd_DetailedBulkPartialFailurePreservesHistory(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("PATCHWORK_CONFIG", filepath.Join(tmpDir, "config.json"))
+	t.Setenv("PATCHWORK_CACHE", filepath.Join(tmpDir, "cache.json"))
+	histPath := filepath.Join(tmpDir, "history.jsonl")
+	t.Setenv("PATCHWORK_HISTORY", histPath)
+
+	mgr := &mockDetailedBulkCmdManager{
+		mockUpgradeManager: mockUpgradeManager{
+			name: "mockbulk",
+			updates: []pm.PackageUpdate{
+				{Id: "good.pkg", Name: "GoodPkg", Version: "1.0.0", AvailableVersion: "1.1.0", ManagerName: "mockbulk"},
+				{Id: "bad.pkg", Name: "BadPkg", Version: "2.0.0", AvailableVersion: "2.1.0", ManagerName: "mockbulk"},
+			},
+		},
+	}
+	registryOverride = pm.NewRegistry(mgr)
+	t.Cleanup(func() { registryOverride = nil })
+
+	var stdout, stderr bytes.Buffer
+	cmd := NewRootCmd()
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"upgrade", "--all", "--json", "--no-refresh"})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatalf("expected ExitUpgradeFailure on partial failure, got nil")
+	}
+
+	var summary upgrade.JSONSummary
+	if uErr := json.Unmarshal(stdout.Bytes(), &summary); uErr != nil {
+		t.Fatalf("unmarshal JSON output failed: %v\n%s", uErr, stdout.String())
+	}
+	if summary.Succeeded != 1 || summary.Failed != 1 || summary.Total != 2 {
+		t.Fatalf("expected 1 succeeded and 1 failed, got: %+v", summary)
+	}
+
+	entries, hErr := history.LoadAll()
+	if hErr != nil {
+		t.Fatalf("LoadAll history failed: %v", hErr)
+	}
+	if len(entries) != 1 || entries[0].Succeeded != 1 || entries[0].Failed != 1 {
+		t.Fatalf("expected history to record 1 succeeded + 1 failed, got: %+v", entries)
+	}
+	statusByID := make(map[string]string, len(entries[0].Items))
+	for _, it := range entries[0].Items {
+		statusByID[it.ID] = it.Status
+	}
+	if statusByID["good.pkg"] != string(upgrade.StatusSucceeded) || statusByID["bad.pkg"] != string(upgrade.StatusFailed) {
+		t.Errorf("expected good.pkg Succeeded and bad.pkg Failed in history, got: %+v", entries[0].Items)
 	}
 }

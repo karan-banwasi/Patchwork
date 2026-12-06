@@ -16,13 +16,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*FlatpakManager)(nil)
-	_ pm.Locator             = (*FlatpakManager)(nil)
-	_ pm.Cleaner             = (*FlatpakManager)(nil)
-	_ pm.BulkUpgrader        = (*FlatpakManager)(nil)
-	_ pm.OfflineConfigurable = (*FlatpakManager)(nil)
-	_ pm.NetworkDependent    = (*FlatpakManager)(nil)
-	_ pm.IOConfigurable      = (*FlatpakManager)(nil)
+	_ pm.Manager              = (*FlatpakManager)(nil)
+	_ pm.Locator              = (*FlatpakManager)(nil)
+	_ pm.Cleaner              = (*FlatpakManager)(nil)
+	_ pm.BulkUpgrader         = (*FlatpakManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*FlatpakManager)(nil)
+	_ pm.OfflineConfigurable  = (*FlatpakManager)(nil)
+	_ pm.NetworkDependent     = (*FlatpakManager)(nil)
+	_ pm.IOConfigurable       = (*FlatpakManager)(nil)
 )
 
 // FlatpakManager implements the pm.Manager interface for Linux Flatpak applications.
@@ -162,6 +163,11 @@ func (f *FlatpakManager) UpgradePackages(ctx context.Context, ids []string) erro
 		return fmt.Errorf("flatpak update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple Flatpak applications and reports per-package outcomes.
+func (f *FlatpakManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, f.ValidateID, f.UpgradePackages, f.UpgradePackage)
 }
 
 func (f *FlatpakManager) queryInstalledApps(ctx context.Context, exe string, runner pm.Runner) map[string]string {

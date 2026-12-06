@@ -17,12 +17,13 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*MasManager)(nil)
-	_ pm.Locator             = (*MasManager)(nil)
-	_ pm.BulkUpgrader        = (*MasManager)(nil)
-	_ pm.OfflineConfigurable = (*MasManager)(nil)
-	_ pm.NetworkDependent    = (*MasManager)(nil)
-	_ pm.IOConfigurable      = (*MasManager)(nil)
+	_ pm.Manager              = (*MasManager)(nil)
+	_ pm.Locator              = (*MasManager)(nil)
+	_ pm.BulkUpgrader         = (*MasManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*MasManager)(nil)
+	_ pm.OfflineConfigurable  = (*MasManager)(nil)
+	_ pm.NetworkDependent     = (*MasManager)(nil)
+	_ pm.IOConfigurable       = (*MasManager)(nil)
 )
 
 // MasManager implements the pm.Manager interface for Mac App Store (mas-cli) on macOS.
@@ -149,6 +150,11 @@ func (m *MasManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("mas upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple Mac App Store apps and reports per-package outcomes.
+func (m *MasManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, m.ValidateID, m.UpgradePackages, m.UpgradePackage)
 }
 
 func (m *MasManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

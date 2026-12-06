@@ -14,12 +14,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*NpmManager)(nil)
-	_ pm.Locator             = (*NpmManager)(nil)
-	_ pm.Cleaner             = (*NpmManager)(nil)
-	_ pm.IOConfigurable      = (*NpmManager)(nil)
-	_ pm.OfflineConfigurable = (*NpmManager)(nil)
-	_ pm.NetworkDependent    = (*NpmManager)(nil)
+	_ pm.Manager              = (*NpmManager)(nil)
+	_ pm.Locator              = (*NpmManager)(nil)
+	_ pm.Cleaner              = (*NpmManager)(nil)
+	_ pm.BulkUpgrader         = (*NpmManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*NpmManager)(nil)
+	_ pm.IOConfigurable       = (*NpmManager)(nil)
+	_ pm.OfflineConfigurable  = (*NpmManager)(nil)
+	_ pm.NetworkDependent     = (*NpmManager)(nil)
 )
 
 // NpmManager implements the pm.Manager interface for global npm packages.
@@ -205,8 +207,18 @@ func isNpmNonRegistryVersion(v string) bool {
 }
 
 func (n *NpmManager) UpgradePackage(ctx context.Context, id string) error {
-	if err := n.ValidateID(id); err != nil {
-		return err
+	return n.UpgradePackages(ctx, []string{id})
+}
+
+// UpgradePackages upgrades one or more global npm packages in a single invocation.
+func (n *NpmManager) UpgradePackages(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	for _, id := range ids {
+		if err := n.ValidateID(id); err != nil {
+			return err
+		}
 	}
 	exe, err := n.resolveExe()
 	if err != nil {
@@ -228,9 +240,17 @@ func (n *NpmManager) UpgradePackage(ctx context.Context, id string) error {
 	if n.offline {
 		args = append(args, "--offline")
 	}
-	args = append(args, "--", id+"@latest")
+	args = append(args, "--")
+	for _, id := range ids {
+		args = append(args, id+"@latest")
+	}
 	if err := runner.Run(ctx, exe, args, n.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("npm upgrade failed for %s: %w", id, err)
+		return fmt.Errorf("npm upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple global npm packages and reports per-package outcomes.
+func (n *NpmManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, n.ValidateID, n.UpgradePackages, n.UpgradePackage)
 }

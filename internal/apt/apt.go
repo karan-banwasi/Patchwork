@@ -18,14 +18,15 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*AptManager)(nil)
-	_ pm.Locator             = (*AptManager)(nil)
-	_ pm.Cleaner             = (*AptManager)(nil)
-	_ pm.Refresher           = (*AptManager)(nil)
-	_ pm.BulkUpgrader        = (*AptManager)(nil)
-	_ pm.OfflineConfigurable = (*AptManager)(nil)
-	_ pm.IOConfigurable      = (*AptManager)(nil)
-	_ pm.TimeoutProvider     = (*AptManager)(nil)
+	_ pm.Manager              = (*AptManager)(nil)
+	_ pm.Locator              = (*AptManager)(nil)
+	_ pm.Cleaner              = (*AptManager)(nil)
+	_ pm.Refresher            = (*AptManager)(nil)
+	_ pm.BulkUpgrader         = (*AptManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*AptManager)(nil)
+	_ pm.OfflineConfigurable  = (*AptManager)(nil)
+	_ pm.IOConfigurable       = (*AptManager)(nil)
+	_ pm.TimeoutProvider      = (*AptManager)(nil)
 )
 
 // AptManager implements the pm.Manager interface for Debian/Ubuntu APT packages.
@@ -191,6 +192,11 @@ func (a *AptManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("apt upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple APT packages and reports per-package outcomes.
+func (a *AptManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, a.ValidateID, a.UpgradePackages, a.UpgradePackage)
 }
 
 func resolveAptListExe(exe string, runner pm.Runner) (string, error) {

@@ -20,14 +20,15 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*BunManager)(nil)
-	_ pm.Locator             = (*BunManager)(nil)
-	_ pm.Cleaner             = (*BunManager)(nil)
-	_ pm.BulkUpgrader        = (*BunManager)(nil)
-	_ pm.WarningFetcher      = (*BunManager)(nil)
-	_ pm.OfflineConfigurable = (*BunManager)(nil)
-	_ pm.NetworkDependent    = (*BunManager)(nil)
-	_ pm.IOConfigurable      = (*BunManager)(nil)
+	_ pm.Manager              = (*BunManager)(nil)
+	_ pm.Locator              = (*BunManager)(nil)
+	_ pm.Cleaner              = (*BunManager)(nil)
+	_ pm.BulkUpgrader         = (*BunManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*BunManager)(nil)
+	_ pm.WarningFetcher       = (*BunManager)(nil)
+	_ pm.OfflineConfigurable  = (*BunManager)(nil)
+	_ pm.NetworkDependent     = (*BunManager)(nil)
+	_ pm.IOConfigurable       = (*BunManager)(nil)
 )
 
 // BunManager implements the pm.Manager interface for bun global packages.
@@ -162,6 +163,11 @@ func (b *BunManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("bun add -g failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple global bun packages and reports per-package outcomes.
+func (b *BunManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, b.ValidateID, b.UpgradePackages, b.UpgradePackage)
 }
 
 var bunLineRegex = regexp.MustCompile(`(?:[├└]──\s+|^\s*)([a-zA-Z0-9@_./~\-]+)@([0-9][^\s]*)`)

@@ -14,12 +14,13 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*RustupManager)(nil)
-	_ pm.Locator             = (*RustupManager)(nil)
-	_ pm.BulkUpgrader        = (*RustupManager)(nil)
-	_ pm.IOConfigurable      = (*RustupManager)(nil)
-	_ pm.OfflineConfigurable = (*RustupManager)(nil)
-	_ pm.NetworkDependent    = (*RustupManager)(nil)
+	_ pm.Manager              = (*RustupManager)(nil)
+	_ pm.Locator              = (*RustupManager)(nil)
+	_ pm.BulkUpgrader         = (*RustupManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*RustupManager)(nil)
+	_ pm.IOConfigurable       = (*RustupManager)(nil)
+	_ pm.OfflineConfigurable  = (*RustupManager)(nil)
+	_ pm.NetworkDependent     = (*RustupManager)(nil)
 )
 
 // RustupManager implements the pm.Manager interface for Rust toolchains managed by rustup.
@@ -146,6 +147,11 @@ func (r *RustupManager) UpgradePackages(ctx context.Context, ids []string) error
 		}
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple rustup toolchains and reports per-package outcomes.
+func (r *RustupManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, r.ValidateID, r.UpgradePackages, r.UpgradePackage)
 }
 
 func (r *RustupManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

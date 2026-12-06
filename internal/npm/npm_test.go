@@ -145,3 +145,32 @@ func TestNpmManager_OfflineMode(t *testing.T) {
 		t.Errorf("expected --offline flag in npm upgrade, got: %v", ran)
 	}
 }
+
+func TestNpmManager_BulkAndDetailed(t *testing.T) {
+	var ran [][]string
+	mgr := NewNpmManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, append([]string(nil), args...))
+			// args: install -g -- pkg1@latest pkg2@latest ...
+			if len(args) > 4 {
+				return errors.New("bulk failed")
+			}
+			if len(args) == 4 && strings.HasPrefix(args[3], "bad@") {
+				return errors.New("bad failed")
+			}
+			return nil
+		},
+	}
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"good", "bad"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+	if len(ran) != 3 {
+		t.Errorf("expected 1 bulk + 2 single calls, got %v", ran)
+	}
+}

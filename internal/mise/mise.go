@@ -14,13 +14,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*MiseManager)(nil)
-	_ pm.Locator             = (*MiseManager)(nil)
-	_ pm.Cleaner             = (*MiseManager)(nil)
-	_ pm.BulkUpgrader        = (*MiseManager)(nil)
-	_ pm.IOConfigurable      = (*MiseManager)(nil)
-	_ pm.OfflineConfigurable = (*MiseManager)(nil)
-	_ pm.NetworkDependent    = (*MiseManager)(nil)
+	_ pm.Manager              = (*MiseManager)(nil)
+	_ pm.Locator              = (*MiseManager)(nil)
+	_ pm.Cleaner              = (*MiseManager)(nil)
+	_ pm.BulkUpgrader         = (*MiseManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*MiseManager)(nil)
+	_ pm.IOConfigurable       = (*MiseManager)(nil)
+	_ pm.OfflineConfigurable  = (*MiseManager)(nil)
+	_ pm.NetworkDependent     = (*MiseManager)(nil)
 )
 
 // MiseManager implements the pm.Manager interface for mise-en-place runtime tools.
@@ -143,6 +144,11 @@ func (m *MiseManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("mise upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple mise tools and reports per-package outcomes.
+func (m *MiseManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, m.ValidateID, m.UpgradePackages, m.UpgradePackage)
 }
 
 func (m *MiseManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

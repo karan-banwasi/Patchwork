@@ -16,13 +16,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*ZypperManager)(nil)
-	_ pm.Locator             = (*ZypperManager)(nil)
-	_ pm.Cleaner             = (*ZypperManager)(nil)
-	_ pm.Refresher           = (*ZypperManager)(nil)
-	_ pm.BulkUpgrader        = (*ZypperManager)(nil)
-	_ pm.OfflineConfigurable = (*ZypperManager)(nil)
-	_ pm.IOConfigurable      = (*ZypperManager)(nil)
+	_ pm.Manager              = (*ZypperManager)(nil)
+	_ pm.Locator              = (*ZypperManager)(nil)
+	_ pm.Cleaner              = (*ZypperManager)(nil)
+	_ pm.Refresher            = (*ZypperManager)(nil)
+	_ pm.BulkUpgrader         = (*ZypperManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*ZypperManager)(nil)
+	_ pm.OfflineConfigurable  = (*ZypperManager)(nil)
+	_ pm.IOConfigurable       = (*ZypperManager)(nil)
 )
 
 // ZypperManager implements the pm.Manager interface for openSUSE / SUSE zypper packages.
@@ -185,6 +186,11 @@ func (z *ZypperManager) UpgradePackages(ctx context.Context, ids []string) error
 		return fmt.Errorf("zypper update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple zypper packages and reports per-package outcomes.
+func (z *ZypperManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, z.ValidateID, z.UpgradePackages, z.UpgradePackage)
 }
 
 func (z *ZypperManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

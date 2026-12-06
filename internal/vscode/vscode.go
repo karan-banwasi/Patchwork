@@ -21,13 +21,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*VSCodeManager)(nil)
-	_ pm.Locator             = (*VSCodeManager)(nil)
-	_ pm.BulkUpgrader        = (*VSCodeManager)(nil)
-	_ pm.WarningFetcher      = (*VSCodeManager)(nil)
-	_ pm.OfflineConfigurable = (*VSCodeManager)(nil)
-	_ pm.NetworkDependent    = (*VSCodeManager)(nil)
-	_ pm.IOConfigurable      = (*VSCodeManager)(nil)
+	_ pm.Manager              = (*VSCodeManager)(nil)
+	_ pm.Locator              = (*VSCodeManager)(nil)
+	_ pm.BulkUpgrader         = (*VSCodeManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*VSCodeManager)(nil)
+	_ pm.WarningFetcher       = (*VSCodeManager)(nil)
+	_ pm.OfflineConfigurable  = (*VSCodeManager)(nil)
+	_ pm.NetworkDependent     = (*VSCodeManager)(nil)
+	_ pm.IOConfigurable       = (*VSCodeManager)(nil)
 )
 
 // VSCodeManager implements the pm.Manager interface for Visual Studio Code extensions.
@@ -150,6 +151,11 @@ func (v *VSCodeManager) UpgradePackages(ctx context.Context, ids []string) error
 		return fmt.Errorf("code install extension failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple VS Code extensions and reports per-package outcomes.
+func (v *VSCodeManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, v.ValidateID, v.UpgradePackages, v.UpgradePackage)
 }
 
 var vscodeLineRegex = regexp.MustCompile(`^([a-zA-Z0-9.\-_]+\.[a-zA-Z0-9.\-_]+)@([0-9][^\s]*)$`)

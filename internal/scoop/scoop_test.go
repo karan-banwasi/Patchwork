@@ -206,6 +206,41 @@ func (m *scoopMockRunner) Run(_ context.Context, _ string, args []string, _ io.R
 	return nil
 }
 
+type scoopDetailedMockRunner struct {
+	calls [][]string
+}
+
+func (m *scoopDetailedMockRunner) Run(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+	m.calls = append(m.calls, append([]string(nil), args...))
+	if len(args) > 2 {
+		return context.DeadlineExceeded // fail bulk call to trigger fallback
+	}
+	if len(args) == 2 && args[1] == "badpkg" {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestScoopManager_BulkAndDetailed(t *testing.T) {
+	mock := &scoopDetailedMockRunner{}
+	mgr := NewScoopManager()
+	mgr.runner = mock
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"git", "badpkg", "curl"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+	if !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil || !results[2].Succeeded {
+		t.Errorf("unexpected detailed results: %+v", results)
+	}
+	if len(mock.calls) != 4 {
+		t.Errorf("expected 1 bulk + 3 individual calls, got %d: %v", len(mock.calls), mock.calls)
+	}
+}
+
 func TestScoopManager_OfflineMode(t *testing.T) {
 	mock := &scoopMockRunner{}
 	mgr := NewScoopManager()

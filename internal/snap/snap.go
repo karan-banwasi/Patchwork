@@ -16,12 +16,13 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*SnapManager)(nil)
-	_ pm.Locator             = (*SnapManager)(nil)
-	_ pm.BulkUpgrader        = (*SnapManager)(nil)
-	_ pm.OfflineConfigurable = (*SnapManager)(nil)
-	_ pm.NetworkDependent    = (*SnapManager)(nil)
-	_ pm.IOConfigurable      = (*SnapManager)(nil)
+	_ pm.Manager              = (*SnapManager)(nil)
+	_ pm.Locator              = (*SnapManager)(nil)
+	_ pm.BulkUpgrader         = (*SnapManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*SnapManager)(nil)
+	_ pm.OfflineConfigurable  = (*SnapManager)(nil)
+	_ pm.NetworkDependent     = (*SnapManager)(nil)
+	_ pm.IOConfigurable       = (*SnapManager)(nil)
 )
 
 // SnapManager implements the pm.Manager interface for Canonical Snap packages on Linux.
@@ -146,6 +147,11 @@ func (s *SnapManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("snap refresh failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple Snap packages and reports per-package outcomes.
+func (s *SnapManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, s.ValidateID, s.UpgradePackages, s.UpgradePackage)
 }
 
 type snapInstalledInfo struct {

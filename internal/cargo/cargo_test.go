@@ -156,3 +156,31 @@ func TestCargoManager_OfflineInstallFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestCargoManager_BulkAndDetailed(t *testing.T) {
+	var ran [][]string
+	mgr := NewCargoManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, append([]string(nil), args...))
+			if len(args) > 2 {
+				return errors.New("bulk failed")
+			}
+			if len(args) == 2 && args[1] == "bad-crate" {
+				return errors.New("compile failed")
+			}
+			return nil
+		},
+	}
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"ripgrep", "bad-crate"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+	if len(ran) != 3 {
+		t.Errorf("expected 1 bulk + 2 single calls, got %v", ran)
+	}
+}

@@ -17,12 +17,13 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*PacmanManager)(nil)
-	_ pm.Locator             = (*PacmanManager)(nil)
-	_ pm.Cleaner             = (*PacmanManager)(nil)
-	_ pm.BulkUpgrader        = (*PacmanManager)(nil)
-	_ pm.OfflineConfigurable = (*PacmanManager)(nil)
-	_ pm.IOConfigurable      = (*PacmanManager)(nil)
+	_ pm.Manager              = (*PacmanManager)(nil)
+	_ pm.Locator              = (*PacmanManager)(nil)
+	_ pm.Cleaner              = (*PacmanManager)(nil)
+	_ pm.BulkUpgrader         = (*PacmanManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*PacmanManager)(nil)
+	_ pm.OfflineConfigurable  = (*PacmanManager)(nil)
+	_ pm.IOConfigurable       = (*PacmanManager)(nil)
 )
 
 // PacmanManager implements the pm.Manager interface for Arch Linux pacman packages.
@@ -163,6 +164,11 @@ func (p *PacmanManager) UpgradePackages(ctx context.Context, ids []string) error
 		return fmt.Errorf("pacman upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple pacman packages and reports per-package outcomes.
+func (p *PacmanManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, p.ValidateID, p.UpgradePackages, p.UpgradePackage)
 }
 
 func (p *PacmanManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

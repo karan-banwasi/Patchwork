@@ -398,3 +398,27 @@ func TestBrewManager_OfflineMode(t *testing.T) {
 		t.Errorf("expected local brew outdated --json=v2, got: %v", ran)
 	}
 }
+
+func TestBrewManager_UpgradePackagesDetailed_PartialFailure(t *testing.T) {
+	mgr := NewBrewManager()
+	mgr.exePath = "brew"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) > 2 {
+				return errors.New("bulk failed")
+			}
+			if len(args) == 2 && args[1] == "bad-formula" {
+				return errors.New("formula failed")
+			}
+			return nil
+		},
+	}
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"wget", "bad-formula"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+}

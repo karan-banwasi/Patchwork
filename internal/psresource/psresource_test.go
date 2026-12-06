@@ -3,6 +3,7 @@ package psresource
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -142,5 +143,42 @@ func TestPSResource_ScriptCapturesFindErrorsAndPrereleases(t *testing.T) {
 	}
 	if strings.Contains(psResourceInstalledPreamble, "-Scope CurrentUser") {
 		t.Errorf("expected Get-InstalledPSResource not to restrict exclusively to CurrentUser")
+	}
+}
+
+type psMockRunner struct {
+	calls [][]string
+}
+
+func (m *psMockRunner) Run(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+	m.calls = append(m.calls, append([]string(nil), args...))
+	// args: -NoProfile -NonInteractive -Command <script> <id1> [<id2>...]
+	if len(args) > 5 {
+		return errors.New("bulk failed")
+	}
+	if len(args) == 5 && args[4] == "BadModule" {
+		return errors.New("module failed")
+	}
+	return nil
+}
+
+func TestPSResourceManager_BulkAndDetailed(t *testing.T) {
+	mock := &psMockRunner{}
+	mgr := NewPSResourceManager()
+	mgr.runner = mock
+	mgr.TrustRepository = true
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"PSReadLine", "BadModule"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+	if len(mock.calls) != 3 {
+		t.Fatalf("expected 3 calls (1 bulk + 2 single), got %d", len(mock.calls))
+	}
+	if !strings.Contains(mock.calls[0][3], "-TrustRepository") {
+		t.Errorf("expected -TrustRepository in script block, got: %s", mock.calls[0][3])
 	}
 }
