@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strings"
 
@@ -79,15 +78,7 @@ func (n *NpmManager) Path() (string, error) {
 }
 
 func (n *NpmManager) Version(ctx context.Context) (string, error) {
-	exe, err := npmPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return pm.RunVersion(ctx, n.runner, n.Path, "npm", "--version")
 }
 
 func (n *NpmManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {

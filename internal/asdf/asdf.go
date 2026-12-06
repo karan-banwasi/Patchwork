@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -99,19 +98,8 @@ func asdfPath() (string, error) {
 }
 
 func (a *AsdfManager) Version(ctx context.Context) (string, error) {
-	exe, err := a.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, a.runner, a.Path, "asdf", "version")
+	return pm.FirstLine(out), err
 }
 
 func (a *AsdfManager) IsAvailable(ctx context.Context) bool {

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 	"sort"
 	"strings"
 	"sync"
@@ -97,19 +96,8 @@ func (p *PipxManager) Path() (string, error) {
 }
 
 func (p *PipxManager) Version(ctx context.Context) (string, error) {
-	exe, err := p.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, p.runner, p.Path, "pipx", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (p *PipxManager) IsAvailable(ctx context.Context) bool {

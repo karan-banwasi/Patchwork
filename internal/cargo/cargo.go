@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -92,15 +91,8 @@ func (c *CargoManager) Path() (string, error) {
 }
 
 func (c *CargoManager) Version(ctx context.Context) (string, error) {
-	exe, err := cargoPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimPrefix(strings.TrimSpace(string(out)), "cargo "), nil
+	out, err := pm.RunVersion(ctx, c.runner, c.Path, "cargo", "--version")
+	return strings.TrimPrefix(out, "cargo "), err
 }
 
 func (c *CargoManager) IsAvailable(ctx context.Context) bool {

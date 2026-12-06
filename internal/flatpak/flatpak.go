@@ -74,19 +74,8 @@ func (f *FlatpakManager) Path() (string, error) {
 }
 
 func (f *FlatpakManager) Version(ctx context.Context) (string, error) {
-	exe, err := f.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimPrefix(strings.TrimSpace(lines[0]), "Flatpak "), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, f.runner, f.Path, "flatpak", "--version")
+	return strings.TrimPrefix(pm.FirstLine(out), "Flatpak "), err
 }
 
 func (f *FlatpakManager) IsAvailable(ctx context.Context) bool {

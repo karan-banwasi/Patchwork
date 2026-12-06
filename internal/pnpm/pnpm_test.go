@@ -141,3 +141,26 @@ func TestPnpmManager_OfflineEmptyManifestAndWantedFallback(t *testing.T) {
 		t.Errorf("expected error for pnpm error JSON")
 	}
 }
+
+func TestPnpmManager_Version(t *testing.T) {
+	mgr := NewPnpmManager()
+	mgr.exePath = "pnpm"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("9.7.0\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "9.7.0" {
+		t.Fatalf("expected 9.7.0, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

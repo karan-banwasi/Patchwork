@@ -84,3 +84,25 @@ func TestUv_ParseToolListWithTrailingMetadata(t *testing.T) {
 		t.Fatalf("expected annotated uv tools parsed cleanly, got %+v", tools)
 	}
 }
+
+func TestUvManager_Version(t *testing.T) {
+	mgr := NewUvManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("uv 0.4.10\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "0.4.10" {
+		t.Fatalf("expected 0.4.10, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

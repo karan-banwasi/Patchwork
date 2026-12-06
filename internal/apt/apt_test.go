@@ -159,3 +159,34 @@ func TestAptManager_LocalizedOutputAndHeldPackageFiltering(t *testing.T) {
 		t.Fatalf("expected only curl after filtering held package, got: %+v", updates)
 	}
 }
+
+func TestAptManager_Version(t *testing.T) {
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt-get"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) != 1 || args[0] != "--version" {
+				t.Fatalf("unexpected args: %v", args)
+			}
+			_, _ = stdout.Write([]byte("apt 2.7.14 (amd64)\nSupported modules:\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ver != "apt 2.7.14 (amd64)" {
+		t.Errorf("expected first line version, got %q", ver)
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return context.DeadlineExceeded
+		},
+	}
+	ver, err = mgr.Version(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) || ver != "unknown" {
+		t.Errorf("expected unknown + DeadlineExceeded, got %q, %v", ver, err)
+	}
+}

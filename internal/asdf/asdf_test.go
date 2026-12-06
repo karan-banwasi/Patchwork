@@ -231,3 +231,31 @@ golang          system          /home/user/.tool-versions
 		t.Errorf("expected offline warning and 0 updates, got updates=%v warnings=%v err=%v", updates, warnings, err)
 	}
 }
+
+func TestAsdfManager_Version(t *testing.T) {
+	mgr := NewAsdfManager()
+	mgr.exePath = "asdf"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) != 1 || args[0] != "version" {
+				t.Fatalf("unexpected args: %v", args)
+			}
+			_, _ = stdout.Write([]byte("v0.16.0\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "v0.16.0" {
+		t.Fatalf("expected v0.16.0, got %q, %v", ver, err)
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	ver, err = mgr.Version(context.Background())
+	if err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

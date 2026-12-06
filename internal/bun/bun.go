@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -101,19 +100,8 @@ func (b *BunManager) Path() (string, error) {
 }
 
 func (b *BunManager) Version(ctx context.Context) (string, error) {
-	exe, err := b.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, b.runner, b.Path, "bun", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (b *BunManager) IsAvailable(ctx context.Context) bool {

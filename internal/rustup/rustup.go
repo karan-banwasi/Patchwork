@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -86,19 +85,8 @@ func (r *RustupManager) Path() (string, error) {
 }
 
 func (r *RustupManager) Version(ctx context.Context) (string, error) {
-	exe, err := r.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, r.runner, r.Path, "rustup", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (r *RustupManager) IsAvailable(ctx context.Context) bool {

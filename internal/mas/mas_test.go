@@ -108,3 +108,29 @@ func TestParseMasOutdated_AppNamesWithParentheses(t *testing.T) {
 		t.Fatalf("unexpected parse result: %+v", updates)
 	}
 }
+
+func TestMasManager_Version(t *testing.T) {
+	mgr := NewMasManager()
+	mgr.exePath = "/usr/local/bin/mas"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) != 1 || args[0] != "version" {
+				t.Fatalf("unexpected args: %v", args)
+			}
+			_, _ = stdout.Write([]byte("1.8.6\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "1.8.6" {
+		t.Fatalf("expected 1.8.6, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

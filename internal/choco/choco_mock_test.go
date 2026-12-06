@@ -2,6 +2,7 @@ package choco
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 
@@ -74,5 +75,17 @@ func TestChocoManager_IsProductionRunner(t *testing.T) {
 	mock := &mockChocoRunner{}
 	if isProductionRunner(mock) {
 		t.Errorf("expected mock runner to have isProductionRunner == false, got true")
+	}
+}
+
+func TestChocoManager_Version(t *testing.T) {
+	mgr := &ChocoManager{runner: &mockChocoRunner{output: "2.4.0\n"}}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "2.4.0" {
+		t.Fatalf("expected 2.4.0, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockChocoRunner{err: errors.New("exit status 1")}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }

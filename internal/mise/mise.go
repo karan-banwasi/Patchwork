@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strings"
 
@@ -87,19 +86,8 @@ func (m *MiseManager) Path() (string, error) {
 }
 
 func (m *MiseManager) Version(ctx context.Context) (string, error) {
-	exe, err := m.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, m.runner, m.Path, "mise", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (m *MiseManager) IsAvailable(ctx context.Context) bool {

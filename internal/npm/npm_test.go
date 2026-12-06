@@ -111,3 +111,25 @@ func TestParseNpmOutdatedJSON_SkipsSentinelVersions(t *testing.T) {
 		t.Errorf("expected only valid-pkg after skipping sentinel versions, got %+v", updates)
 	}
 }
+
+func TestNpmManager_Version(t *testing.T) {
+	mgr := NewNpmManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("10.8.2\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "10.8.2" {
+		t.Fatalf("expected 10.8.2, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

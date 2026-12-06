@@ -174,3 +174,26 @@ func TestRustupManager_OfflineMode(t *testing.T) {
 		t.Errorf("expected offline skip without calling rustup check, got updates=%v err=%v called=%v", updates, err, called)
 	}
 }
+
+func TestRustupManager_Version(t *testing.T) {
+	mgr := NewRustupManager()
+	mgr.exePath = "rustup"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("rustup 1.27.1 (54dd3d00f 2024-04-24)\ninfo: This is the version\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "rustup 1.27.1 (54dd3d00f 2024-04-24)" {
+		t.Fatalf("unexpected rustup version: %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

@@ -75,19 +75,8 @@ func (p *PacmanManager) Path() (string, error) {
 }
 
 func (p *PacmanManager) Version(ctx context.Context) (string, error) {
-	exe, err := p.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, p.runner, p.Path, "pacman", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (p *PacmanManager) IsAvailable(ctx context.Context) bool {

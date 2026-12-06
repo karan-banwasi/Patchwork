@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -91,15 +90,8 @@ func (u *UvManager) Path() (string, error) {
 }
 
 func (u *UvManager) Version(ctx context.Context) (string, error) {
-	exe, err := uvPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimPrefix(strings.TrimSpace(string(out)), "uv "), nil
+	out, err := pm.RunVersion(ctx, u.runner, u.Path, "uv", "--version")
+	return strings.TrimPrefix(out, "uv "), err
 }
 
 func (u *UvManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {

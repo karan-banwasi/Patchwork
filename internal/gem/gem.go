@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -87,19 +86,8 @@ func (g *GemManager) Path() (string, error) {
 }
 
 func (g *GemManager) Version(ctx context.Context) (string, error) {
-	exe, err := g.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, g.runner, g.Path, "gem", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (g *GemManager) IsAvailable(ctx context.Context) bool {

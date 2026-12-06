@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -103,19 +102,8 @@ func (v *VSCodeManager) Path() (string, error) {
 }
 
 func (v *VSCodeManager) Version(ctx context.Context) (string, error) {
-	exe, err := v.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, v.runner, v.Path, "code", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (v *VSCodeManager) IsAvailable(ctx context.Context) bool {

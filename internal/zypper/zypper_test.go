@@ -157,3 +157,26 @@ func TestZypperManager_NonInteractiveNoRefreshAndExitCode106(t *testing.T) {
 		t.Errorf("expected --non-interactive and --no-refresh flags, got %v", seenArgs)
 	}
 }
+
+func TestZypperManager_Version(t *testing.T) {
+	mgr := NewZypperManager()
+	mgr.exePath = "/usr/bin/zypper"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("zypper 1.14.74\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "zypper 1.14.74" {
+		t.Fatalf("expected zypper 1.14.74, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

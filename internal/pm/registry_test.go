@@ -3,6 +3,7 @@ package pm
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -734,5 +735,51 @@ func TestRegistry_FetchUpdates_IsolatedRefreshTimeout(t *testing.T) {
 	}
 	if len(warnings) == 0 || !strings.Contains(warnings[0].Error(), "refresh timed out") {
 		t.Errorf("expected refresh timeout warning, got: %v", warnings)
+	}
+}
+
+func TestFirstLine(t *testing.T) {
+	if got := FirstLine(""); got != "" {
+		t.Errorf("expected empty string, got %q", got)
+	}
+	if got := FirstLine("  v1.2.3\nextra line\n"); got != "v1.2.3" {
+		t.Errorf("expected v1.2.3, got %q", got)
+	}
+	if got := FirstLine("single"); got != "single" {
+		t.Errorf("expected single, got %q", got)
+	}
+}
+
+type versionMockRunner struct {
+	out string
+	err error
+}
+
+func (m *versionMockRunner) Run(_ context.Context, _ string, _ []string, _ io.Reader, stdout, _ io.Writer) error {
+	if stdout != nil && m.out != "" {
+		_, _ = stdout.Write([]byte(m.out))
+	}
+	return m.err
+}
+
+func TestRunVersion(t *testing.T) {
+	ver, err := RunVersion(context.Background(), &versionMockRunner{out: "  1.2.3 \n"}, func() (string, error) {
+		return "", errors.New("not on path")
+	}, "tool", "--version")
+	if err != nil {
+		t.Fatalf("expected mock fallback to succeed, got: %v", err)
+	}
+	if ver != "1.2.3" {
+		t.Errorf("expected 1.2.3, got %q", ver)
+	}
+
+	ver, err = RunVersion(context.Background(), &versionMockRunner{err: context.Canceled}, func() (string, error) {
+		return "/usr/bin/tool", nil
+	}, "tool", "--version")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("expected context.Canceled, got %v", err)
+	}
+	if ver != "unknown" {
+		t.Errorf("expected unknown on error, got %q", ver)
 	}
 }

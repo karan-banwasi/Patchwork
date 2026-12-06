@@ -188,3 +188,26 @@ Obsoleting Packages
 		t.Errorf("expected (none): stripped for curl, got %q", rpms["curl"])
 	}
 }
+
+func TestDnfManager_Version(t *testing.T) {
+	mgr := NewDnfManager()
+	mgr.exePath = "/usr/bin/dnf"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("4.19.0\n  Installed: dnf-0:4.19.0-1.fc39.noarch\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "4.19.0" {
+		t.Fatalf("expected 4.19.0, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

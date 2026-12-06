@@ -70,15 +70,7 @@ func (c *ChocoManager) Path() (string, error) {
 
 // Version returns the installed Chocolatey version string.
 func (c *ChocoManager) Version(ctx context.Context) (string, error) {
-	exe, err := chocoPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return pm.RunVersion(ctx, c.runner, c.Path, "choco", "--version")
 }
 
 func (c *ChocoManager) IsAvailable(ctx context.Context) bool {

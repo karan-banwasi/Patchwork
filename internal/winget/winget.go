@@ -87,15 +87,7 @@ func (w *WingetManager) Path() (string, error) {
 
 // Version returns the installed winget version string.
 func (w *WingetManager) Version(ctx context.Context) (string, error) {
-	exe, err := wingetPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return pm.RunVersion(ctx, w.runner, w.Path, "winget", "--version")
 }
 
 func (w *WingetManager) IsAvailable(ctx context.Context) bool {

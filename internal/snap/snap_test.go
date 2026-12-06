@@ -115,3 +115,26 @@ func TestParseSnapRefreshList_RevisionOnlyUpdate(t *testing.T) {
 		t.Fatalf("expected revision update 4173 -> 4198, got: %+v", updates)
 	}
 }
+
+func TestSnapManager_Version(t *testing.T) {
+	mgr := NewSnapManager()
+	mgr.exePath = "/usr/bin/snap"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("snap    2.63\nsnapd   2.63\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "snap    2.63" {
+		t.Fatalf("expected snap    2.63, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

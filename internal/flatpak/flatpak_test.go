@@ -136,3 +136,26 @@ func TestFlatpak_EmptyVersionTabMultiWordAndRuntimeVersions(t *testing.T) {
 		t.Fatalf("unexpected updates: %+v", updates)
 	}
 }
+
+func TestFlatpakManager_Version(t *testing.T) {
+	mgr := NewFlatpakManager()
+	mgr.exePath = "/usr/bin/flatpak"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("Flatpak 1.15.6\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "1.15.6" {
+		t.Fatalf("expected 1.15.6, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

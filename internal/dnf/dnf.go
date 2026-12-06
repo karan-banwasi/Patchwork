@@ -82,19 +82,8 @@ func (d *DnfManager) Path() (string, error) {
 }
 
 func (d *DnfManager) Version(ctx context.Context) (string, error) {
-	exe, err := d.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, d.runner, d.Path, "dnf", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (d *DnfManager) IsAvailable(ctx context.Context) bool {

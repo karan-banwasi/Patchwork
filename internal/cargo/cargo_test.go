@@ -108,3 +108,25 @@ func TestCargo_DoesNotFallBackToPrereleaseNewestVersion(t *testing.T) {
 		t.Errorf("unexpected URL: %q", requestedURL)
 	}
 }
+
+func TestCargoManager_Version(t *testing.T) {
+	mgr := NewCargoManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("cargo 1.80.0 (376290515 2024-07-16)\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "1.80.0 (376290515 2024-07-16)" {
+		t.Fatalf("unexpected cargo version: %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
