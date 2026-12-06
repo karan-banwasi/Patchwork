@@ -27,6 +27,10 @@ var (
 )
 
 // BrewManager implements the pm.Manager interface for Homebrew formulas and casks.
+//
+// Rollback note: Homebrew does not implement pm.Rollbackable because `brew` removes
+// unlinked/historical formula versions from taps and does not support arbitrary
+// versioned downgrades safely without custom tap extraction.
 type BrewManager struct {
 	runner  pm.Runner
 	exePath string

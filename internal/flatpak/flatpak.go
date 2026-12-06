@@ -26,6 +26,9 @@ var (
 )
 
 // FlatpakManager implements the pm.Manager interface for Linux Flatpak applications.
+//
+// Rollback note: `flatpak` does not implement pm.Rollbackable because ostree
+// history relies on opaque 64-character commit hashes rather than semver strings.
 type FlatpakManager struct {
 	runner  pm.Runner
 	exePath string

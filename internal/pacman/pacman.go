@@ -26,6 +26,10 @@ var (
 )
 
 // PacmanManager implements the pm.Manager interface for Arch Linux pacman packages.
+//
+// Rollback note: `pacman` does not implement pm.Rollbackable because Arch Linux
+// is a rolling-release distribution where downgrading individual packages without
+// synchronized shared-library rollbacks risks partial-upgrade breakage.
 type PacmanManager struct {
 	runner  pm.Runner
 	exePath string

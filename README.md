@@ -461,6 +461,8 @@ pw rollback --run <run-id>
 pw rollback <package-id> -m <manager> --to <version>
 ```
 
+Rollback is supported across Windows (`winget`, `scoop`, `choco`), cross-platform (`psresource`, `npm`, `pnpm`, `bun`, `dotnet`, `uv`, `pipx`, `cargo`, `rustup`, `gem`, `mise`, `asdf`, `vscode`), and Linux (`apt`, `dnf`, `zypper`, `snap`) managers. Managers whose upstream ecosystems do not support safe versioned downgrades (`brew`, `mas`, `pacman`, `flatpak`) intentionally report that rollback is unsupported.
+
 ---
 
 ### 10. Machine Profile Export & Import (`pw export`, `pw import`)

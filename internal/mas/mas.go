@@ -26,6 +26,9 @@ var (
 )
 
 // MasManager implements the pm.Manager interface for Mac App Store (mas-cli) on macOS.
+//
+// Rollback note: Mac App Store (`mas`) does not implement pm.Rollbackable because
+// Apple's App Store distribution only serves the current release for each app ID.
 type MasManager struct {
 	runner  pm.Runner
 	exePath string
