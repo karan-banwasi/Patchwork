@@ -269,7 +269,7 @@ func (c *CargoManager) UpgradePackage(ctx context.Context, id string) error {
 	if err := c.ValidateID(id); err != nil {
 		return err
 	}
-	exe, err := cargoPath()
+	exe, err := c.resolveExe()
 	if err != nil {
 		return err
 	}
@@ -285,7 +285,12 @@ func (c *CargoManager) UpgradePackage(ctx context.Context, id string) error {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	if err := runner.Run(ctx, exe, []string{"install", id}, c.stdin, stdout, stderr); err != nil {
+	args := []string{"install"}
+	if c.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, id)
+	if err := runner.Run(ctx, exe, args, c.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("cargo install failed for %s: %w", id, err)
 	}
 	return nil

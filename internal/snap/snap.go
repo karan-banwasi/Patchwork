@@ -16,16 +16,19 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*SnapManager)(nil)
-	_ pm.Locator        = (*SnapManager)(nil)
-	_ pm.BulkUpgrader   = (*SnapManager)(nil)
-	_ pm.IOConfigurable = (*SnapManager)(nil)
+	_ pm.Manager             = (*SnapManager)(nil)
+	_ pm.Locator             = (*SnapManager)(nil)
+	_ pm.BulkUpgrader        = (*SnapManager)(nil)
+	_ pm.OfflineConfigurable = (*SnapManager)(nil)
+	_ pm.NetworkDependent    = (*SnapManager)(nil)
+	_ pm.IOConfigurable      = (*SnapManager)(nil)
 )
 
 // SnapManager implements the pm.Manager interface for Canonical Snap packages on Linux.
 type SnapManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -45,6 +48,14 @@ func (s *SnapManager) Name() string {
 
 func (s *SnapManager) Aliases() []string {
 	return []string{"snapcraft", "snappy"}
+}
+
+func (s *SnapManager) SetOffline(offline bool) {
+	s.offline = offline
+}
+
+func (s *SnapManager) RequiresNetwork() bool {
+	return true
 }
 
 func (s *SnapManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -166,6 +177,9 @@ func (s *SnapManager) queryInstalledSnaps(ctx context.Context, exe string, runne
 }
 
 func (s *SnapManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if s.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := s.Path()
 	if err != nil {
 		return nil, err

@@ -158,23 +158,6 @@ func TestRustupManager_UpgradeRoutesSelfUpdate(t *testing.T) {
 	}
 }
 
-func TestRustupManager_OfflineMode(t *testing.T) {
-	mgr := NewRustupManager()
-	mgr.exePath = "rustup"
-	mgr.SetOffline(true)
-	called := false
-	mgr.runner = &mockRunner{
-		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
-			called = true
-			return nil
-		},
-	}
-	updates, err := mgr.GetAvailableUpdates(context.Background())
-	if err != nil || len(updates) != 0 || called {
-		t.Errorf("expected offline skip without calling rustup check, got updates=%v err=%v called=%v", updates, err, called)
-	}
-}
-
 func TestRustupManager_Version(t *testing.T) {
 	mgr := NewRustupManager()
 	mgr.exePath = "rustup"
@@ -195,5 +178,25 @@ func TestRustupManager_Version(t *testing.T) {
 	}
 	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
+
+func TestRustupManager_OfflineMode(t *testing.T) {
+	called := false
+	mgr := NewRustupManager()
+	mgr.exePath = "rustup"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			called = true
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil || len(updates) != 0 || called {
+		t.Fatalf("expected 0 updates and 0 runner calls, got %+v, %v, called=%v", updates, err, called)
 	}
 }

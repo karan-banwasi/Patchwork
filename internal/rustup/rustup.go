@@ -40,20 +40,20 @@ func NewRustupManager() *RustupManager {
 	}
 }
 
-func (r *RustupManager) SetOffline(offline bool) {
-	r.offline = offline
-}
-
-func (r *RustupManager) RequiresNetwork() bool {
-	return true
-}
-
 func (r *RustupManager) Name() string {
 	return "rustup"
 }
 
 func (r *RustupManager) Aliases() []string {
 	return []string{"rust-toolchain"}
+}
+
+func (r *RustupManager) SetOffline(offline bool) {
+	r.offline = offline
+}
+
+func (r *RustupManager) RequiresNetwork() bool {
+	return true
 }
 
 func (r *RustupManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {

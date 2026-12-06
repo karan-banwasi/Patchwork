@@ -41,20 +41,20 @@ func NewMiseManager() *MiseManager {
 	}
 }
 
-func (m *MiseManager) SetOffline(offline bool) {
-	m.offline = offline
-}
-
-func (m *MiseManager) RequiresNetwork() bool {
-	return true
-}
-
 func (m *MiseManager) Name() string {
 	return "mise"
 }
 
 func (m *MiseManager) Aliases() []string {
 	return []string{"rtx"}
+}
+
+func (m *MiseManager) SetOffline(offline bool) {
+	m.offline = offline
+}
+
+func (m *MiseManager) RequiresNetwork() bool {
+	return true
 }
 
 func (m *MiseManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {

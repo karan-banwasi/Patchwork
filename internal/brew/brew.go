@@ -17,18 +17,20 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*BrewManager)(nil)
-	_ pm.Locator        = (*BrewManager)(nil)
-	_ pm.Cleaner        = (*BrewManager)(nil)
-	_ pm.Refresher      = (*BrewManager)(nil)
-	_ pm.BulkUpgrader   = (*BrewManager)(nil)
-	_ pm.IOConfigurable = (*BrewManager)(nil)
+	_ pm.Manager             = (*BrewManager)(nil)
+	_ pm.Locator             = (*BrewManager)(nil)
+	_ pm.Cleaner             = (*BrewManager)(nil)
+	_ pm.Refresher           = (*BrewManager)(nil)
+	_ pm.BulkUpgrader        = (*BrewManager)(nil)
+	_ pm.OfflineConfigurable = (*BrewManager)(nil)
+	_ pm.IOConfigurable      = (*BrewManager)(nil)
 )
 
 // BrewManager implements the pm.Manager interface for Homebrew formulas and casks.
 type BrewManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -48,6 +50,10 @@ func (b *BrewManager) Name() string {
 
 func (b *BrewManager) Aliases() []string {
 	return []string{"homebrew"}
+}
+
+func (b *BrewManager) SetOffline(offline bool) {
+	b.offline = offline
 }
 
 func (b *BrewManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -86,6 +92,9 @@ func (b *BrewManager) IsAvailable(ctx context.Context) bool {
 }
 
 func (b *BrewManager) Refresh(ctx context.Context) error {
+	if b.offline {
+		return nil
+	}
 	exe, err := b.Path()
 	if err != nil {
 		return err

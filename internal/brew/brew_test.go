@@ -372,3 +372,29 @@ func TestBrewManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestBrewManager_OfflineMode(t *testing.T) {
+	var ran [][]string
+	mgr := NewBrewManager()
+	mgr.exePath = "brew"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			_, _ = stdout.Write([]byte("{}"))
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("offline refresh failed: %v", err)
+	}
+	if len(ran) != 0 {
+		t.Errorf("expected 0 calls during offline Refresh, got: %v", ran)
+	}
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(ran) != 1 || strings.Join(ran[0], " ") != "outdated --json=v2" {
+		t.Errorf("expected local brew outdated --json=v2, got: %v", ran)
+	}
+}

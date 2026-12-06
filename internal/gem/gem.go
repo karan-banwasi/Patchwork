@@ -41,20 +41,20 @@ func NewGemManager() *GemManager {
 	}
 }
 
-func (g *GemManager) SetOffline(offline bool) {
-	g.offline = offline
-}
-
-func (g *GemManager) RequiresNetwork() bool {
-	return true
-}
-
 func (g *GemManager) Name() string {
 	return "gem"
 }
 
 func (g *GemManager) Aliases() []string {
 	return []string{"rubygems", "ruby"}
+}
+
+func (g *GemManager) SetOffline(offline bool) {
+	g.offline = offline
+}
+
+func (g *GemManager) RequiresNetwork() bool {
+	return true
 }
 
 func (g *GemManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {

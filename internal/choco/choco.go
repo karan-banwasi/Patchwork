@@ -15,18 +15,21 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*ChocoManager)(nil)
-	_ pm.Locator        = (*ChocoManager)(nil)
-	_ pm.Deferrer       = (*ChocoManager)(nil)
-	_ pm.IOConfigurable = (*ChocoManager)(nil)
+	_ pm.Manager             = (*ChocoManager)(nil)
+	_ pm.Locator             = (*ChocoManager)(nil)
+	_ pm.Deferrer            = (*ChocoManager)(nil)
+	_ pm.OfflineConfigurable = (*ChocoManager)(nil)
+	_ pm.NetworkDependent    = (*ChocoManager)(nil)
+	_ pm.IOConfigurable      = (*ChocoManager)(nil)
 )
 
 // ChocoManager implements the pm.Manager interface for Chocolatey package manager.
 type ChocoManager struct {
-	runner pm.Runner
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	runner  pm.Runner
+	offline bool
+	stdin   io.Reader
+	stdout  io.Writer
+	stderr  io.Writer
 }
 
 // NewChocoManager creates a new instance of ChocoManager.
@@ -44,6 +47,14 @@ func (c *ChocoManager) Name() string {
 
 func (c *ChocoManager) Aliases() []string {
 	return []string{"chocolatey"}
+}
+
+func (c *ChocoManager) SetOffline(offline bool) {
+	c.offline = offline
+}
+
+func (c *ChocoManager) RequiresNetwork() bool {
+	return true
 }
 
 func (c *ChocoManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -112,6 +123,9 @@ func chocoPath() (string, error) {
 
 // GetAvailableUpdates runs `choco outdated --limit-output` to fetch available updates.
 func (c *ChocoManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if c.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := c.resolveExe()
 	if err != nil {
 		return nil, err

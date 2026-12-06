@@ -17,17 +17,19 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*PacmanManager)(nil)
-	_ pm.Locator        = (*PacmanManager)(nil)
-	_ pm.Cleaner        = (*PacmanManager)(nil)
-	_ pm.BulkUpgrader   = (*PacmanManager)(nil)
-	_ pm.IOConfigurable = (*PacmanManager)(nil)
+	_ pm.Manager             = (*PacmanManager)(nil)
+	_ pm.Locator             = (*PacmanManager)(nil)
+	_ pm.Cleaner             = (*PacmanManager)(nil)
+	_ pm.BulkUpgrader        = (*PacmanManager)(nil)
+	_ pm.OfflineConfigurable = (*PacmanManager)(nil)
+	_ pm.IOConfigurable      = (*PacmanManager)(nil)
 )
 
 // PacmanManager implements the pm.Manager interface for Arch Linux pacman packages.
 type PacmanManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -47,6 +49,10 @@ func (p *PacmanManager) Name() string {
 
 func (p *PacmanManager) Aliases() []string {
 	return []string{"arch"}
+}
+
+func (p *PacmanManager) SetOffline(offline bool) {
+	p.offline = offline
 }
 
 func (p *PacmanManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -161,23 +167,25 @@ func (p *PacmanManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUp
 		runner = pm.ExecRunner{}
 	}
 
-	// Try checkupdates first (preferred for Arch because it doesn't touch local db)
-	checkExe, err := exec.LookPath("checkupdates")
 	var stdout, stderr bytes.Buffer
 
-	if err == nil {
-		runErr := runner.Run(ctx, checkExe, nil, nil, &stdout, &stderr)
-		if runErr != nil {
-			// exit code 2 means up to date
-			if code, ok := pm.ExtractExitCode(runErr); !ok || code != 2 {
-				errMsg := strings.TrimSpace(stderr.String())
-				if errMsg != "" {
-					return nil, fmt.Errorf("checkupdates failed: %w (%s)", runErr, errMsg)
+	// Try checkupdates first when online (preferred for Arch because it doesn't touch local db).
+	// In offline mode, skip checkupdates (which syncs a temporary remote DB) and query local pacman -Qu.
+	if !p.offline {
+		if checkExe, err := exec.LookPath("checkupdates"); err == nil {
+			runErr := runner.Run(ctx, checkExe, nil, nil, &stdout, &stderr)
+			if runErr != nil {
+				// exit code 2 means up to date
+				if code, ok := pm.ExtractExitCode(runErr); !ok || code != 2 {
+					errMsg := strings.TrimSpace(stderr.String())
+					if errMsg != "" {
+						return nil, fmt.Errorf("checkupdates failed: %w (%s)", runErr, errMsg)
+					}
+					return nil, fmt.Errorf("checkupdates failed: %w", runErr)
 				}
-				return nil, fmt.Errorf("checkupdates failed: %w", runErr)
 			}
+			return parsePacmanCheckupdates(stdout.String())
 		}
-		return parsePacmanCheckupdates(stdout.String())
 	}
 
 	// Fallback to pacman -Qu

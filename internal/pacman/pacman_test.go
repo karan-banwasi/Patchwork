@@ -161,3 +161,22 @@ func TestPacmanManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestPacmanManager_OfflineMode(t *testing.T) {
+	var ran [][]string
+	mgr := NewPacmanManager()
+	mgr.exePath = "/usr/bin/pacman"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(ran) != 1 || strings.Join(ran[0], " ") != "-Qu" {
+		t.Errorf("expected pacman -Qu in offline mode, got: %v", ran)
+	}
+}

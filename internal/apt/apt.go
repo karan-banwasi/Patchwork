@@ -18,19 +18,21 @@ import (
 )
 
 var (
-	_ pm.Manager         = (*AptManager)(nil)
-	_ pm.Locator         = (*AptManager)(nil)
-	_ pm.Cleaner         = (*AptManager)(nil)
-	_ pm.Refresher       = (*AptManager)(nil)
-	_ pm.BulkUpgrader    = (*AptManager)(nil)
-	_ pm.IOConfigurable  = (*AptManager)(nil)
-	_ pm.TimeoutProvider = (*AptManager)(nil)
+	_ pm.Manager             = (*AptManager)(nil)
+	_ pm.Locator             = (*AptManager)(nil)
+	_ pm.Cleaner             = (*AptManager)(nil)
+	_ pm.Refresher           = (*AptManager)(nil)
+	_ pm.BulkUpgrader        = (*AptManager)(nil)
+	_ pm.OfflineConfigurable = (*AptManager)(nil)
+	_ pm.IOConfigurable      = (*AptManager)(nil)
+	_ pm.TimeoutProvider     = (*AptManager)(nil)
 )
 
 // AptManager implements the pm.Manager interface for Debian/Ubuntu APT packages.
 type AptManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -50,6 +52,10 @@ func (a *AptManager) Name() string {
 
 func (a *AptManager) Aliases() []string {
 	return []string{"apt-get", "debian", "ubuntu"}
+}
+
+func (a *AptManager) SetOffline(offline bool) {
+	a.offline = offline
 }
 
 func (a *AptManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -109,6 +115,9 @@ func aptPath() (string, error) {
 }
 
 func (a *AptManager) Refresh(ctx context.Context) error {
+	if a.offline {
+		return nil
+	}
 	exe, err := a.Path()
 	if err != nil {
 		return err

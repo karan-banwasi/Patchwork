@@ -18,19 +18,21 @@ import (
 )
 
 var (
-	_ pm.Manager         = (*DnfManager)(nil)
-	_ pm.Locator         = (*DnfManager)(nil)
-	_ pm.Cleaner         = (*DnfManager)(nil)
-	_ pm.Refresher       = (*DnfManager)(nil)
-	_ pm.BulkUpgrader    = (*DnfManager)(nil)
-	_ pm.IOConfigurable  = (*DnfManager)(nil)
-	_ pm.TimeoutProvider = (*DnfManager)(nil)
+	_ pm.Manager             = (*DnfManager)(nil)
+	_ pm.Locator             = (*DnfManager)(nil)
+	_ pm.Cleaner             = (*DnfManager)(nil)
+	_ pm.Refresher           = (*DnfManager)(nil)
+	_ pm.BulkUpgrader        = (*DnfManager)(nil)
+	_ pm.OfflineConfigurable = (*DnfManager)(nil)
+	_ pm.IOConfigurable      = (*DnfManager)(nil)
+	_ pm.TimeoutProvider     = (*DnfManager)(nil)
 )
 
 // DnfManager implements the pm.Manager interface for Fedora/RHEL DNF packages.
 type DnfManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -50,6 +52,10 @@ func (d *DnfManager) Name() string {
 
 func (d *DnfManager) Aliases() []string {
 	return []string{"yum", "fedora", "rhel"}
+}
+
+func (d *DnfManager) SetOffline(offline bool) {
+	d.offline = offline
 }
 
 func (d *DnfManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -109,6 +115,9 @@ func dnfPath() (string, error) {
 }
 
 func (d *DnfManager) Refresh(ctx context.Context) error {
+	if d.offline {
+		return nil
+	}
 	exe, err := d.Path()
 	if err != nil {
 		return err
@@ -176,7 +185,11 @@ func (d *DnfManager) UpgradePackages(ctx context.Context, ids []string) error {
 		stderr = io.Discard
 	}
 
-	args := append([]string{"upgrade", "-y"}, ids...)
+	args := []string{"upgrade", "-y"}
+	if d.offline {
+		args = append(args, "--cacheonly")
+	}
+	args = append(args, ids...)
 	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, d.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("dnf upgrade failed for %s: %w", strings.Join(ids, ", "), err)
@@ -229,8 +242,12 @@ func (d *DnfManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 		runner = pm.ExecRunner{}
 	}
 
+	args := []string{"check-update", "--quiet"}
+	if d.offline {
+		args = append(args, "--cacheonly")
+	}
 	var stdout, stderr bytes.Buffer
-	err = runner.Run(ctx, exe, []string{"check-update", "--quiet"}, nil, &stdout, &stderr)
+	err = runner.Run(ctx, exe, args, nil, &stdout, &stderr)
 	// dnf check-update returns exit code 100 if updates are available, 0 if no updates
 	if err != nil {
 		if code, ok := pm.ExtractExitCode(err); !ok || code != 100 {

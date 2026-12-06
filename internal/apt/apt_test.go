@@ -190,3 +190,28 @@ func TestAptManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + DeadlineExceeded, got %q, %v", ver, err)
 	}
 }
+
+func TestAptManager_OfflineMode(t *testing.T) {
+	var ranArgs [][]string
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt-get"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ranArgs = append(ranArgs, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("offline refresh failed: %v", err)
+	}
+	if len(ranArgs) != 0 {
+		t.Errorf("expected 0 runner calls during offline Refresh, got: %v", ranArgs)
+	}
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(ranArgs) != 1 || strings.Join(ranArgs[0], " ") != "list --upgradable" {
+		t.Errorf("expected local apt list --upgradable in offline mode, got: %v", ranArgs)
+	}
+}

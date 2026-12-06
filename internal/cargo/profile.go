@@ -89,7 +89,11 @@ func (c *CargoManager) InstallPackage(ctx context.Context, id, version string) e
 		stderr = io.Discard
 	}
 
-	args := []string{"install", id}
+	args := []string{"install"}
+	if c.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, id)
 	if version != "" {
 		args = append(args, "--version", exactCargoVersionArg(version))
 	}

@@ -123,7 +123,12 @@ func (n *NpmManager) InstallPackage(ctx context.Context, id, version string) err
 	if version != "" {
 		target = id + "@" + version
 	}
-	if err := runner.Run(ctx, exe, []string{"install", "-g", "--", target}, n.stdin, stdout, stderr); err != nil {
+	args := []string{"install", "-g"}
+	if n.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, "--", target)
+	if err := runner.Run(ctx, exe, args, n.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("npm install failed for %s: %w", id, err)
 	}
 	return nil

@@ -16,20 +16,22 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*ScoopManager)(nil)
-	_ pm.Locator        = (*ScoopManager)(nil)
-	_ pm.Cleaner        = (*ScoopManager)(nil)
-	_ pm.Deferrer       = (*ScoopManager)(nil)
-	_ pm.Refresher      = (*ScoopManager)(nil)
-	_ pm.IOConfigurable = (*ScoopManager)(nil)
+	_ pm.Manager             = (*ScoopManager)(nil)
+	_ pm.Locator             = (*ScoopManager)(nil)
+	_ pm.Cleaner             = (*ScoopManager)(nil)
+	_ pm.Deferrer            = (*ScoopManager)(nil)
+	_ pm.Refresher           = (*ScoopManager)(nil)
+	_ pm.OfflineConfigurable = (*ScoopManager)(nil)
+	_ pm.IOConfigurable      = (*ScoopManager)(nil)
 )
 
 // ScoopManager implements the pm.Manager interface for Scoop package manager.
 type ScoopManager struct {
-	runner pm.Runner
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	runner  pm.Runner
+	offline bool
+	stdin   io.Reader
+	stdout  io.Writer
+	stderr  io.Writer
 }
 
 // NewScoopManager creates a new instance of ScoopManager.
@@ -47,6 +49,10 @@ func (s *ScoopManager) Name() string {
 
 func (s *ScoopManager) Aliases() []string {
 	return nil
+}
+
+func (s *ScoopManager) SetOffline(offline bool) {
+	s.offline = offline
 }
 
 func (s *ScoopManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -118,7 +124,10 @@ func (s *ScoopManager) IsAvailable(ctx context.Context) bool {
 
 // Refresh updates local Scoop buckets so subsequent `scoop status` calls compare against upstream manifests.
 func (s *ScoopManager) Refresh(ctx context.Context) error {
-	exe, err := scoopPath()
+	if s.offline {
+		return nil
+	}
+	exe, err := s.resolveExe()
 	if err != nil {
 		return err
 	}
@@ -172,7 +181,7 @@ func scoopPath() (string, error) {
 
 // GetAvailableUpdates runs `scoop status` (read-only) to retrieve outdated packages.
 func (s *ScoopManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
-	exe, err := scoopPath()
+	exe, err := s.resolveExe()
 	if err != nil {
 		return nil, err
 	}
@@ -182,8 +191,13 @@ func (s *ScoopManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpd
 		runner = pm.ExecRunner{}
 	}
 
+	args := []string{"status"}
+	if s.offline {
+		args = []string{"status", "--local"}
+	}
+
 	var stdout, stderr bytes.Buffer
-	err = runner.Run(ctx, exe, []string{"status"}, nil, &stdout, &stderr)
+	err = runner.Run(ctx, exe, args, nil, &stdout, &stderr)
 	outputStr := stdout.String()
 	stderrStr := strings.TrimSpace(stderr.String())
 

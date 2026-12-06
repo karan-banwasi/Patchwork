@@ -138,3 +138,23 @@ func TestSnapManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestSnapManager_OfflineMode(t *testing.T) {
+	called := false
+	mgr := NewSnapManager()
+	mgr.exePath = "/usr/bin/snap"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			called = true
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil || len(updates) != 0 || called {
+		t.Fatalf("expected 0 updates and 0 runner calls, got %+v, %v, called=%v", updates, err, called)
+	}
+}

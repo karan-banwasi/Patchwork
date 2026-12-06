@@ -43,20 +43,20 @@ func NewAsdfManager() *AsdfManager {
 	}
 }
 
-func (a *AsdfManager) SetOffline(offline bool) {
-	a.offline = offline
-}
-
-func (a *AsdfManager) RequiresNetwork() bool {
-	return true
-}
-
 func (a *AsdfManager) Name() string {
 	return "asdf"
 }
 
 func (a *AsdfManager) Aliases() []string {
 	return []string{}
+}
+
+func (a *AsdfManager) SetOffline(offline bool) {
+	a.offline = offline
+}
+
+func (a *AsdfManager) RequiresNetwork() bool {
+	return true
 }
 
 func (a *AsdfManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -108,6 +108,9 @@ func (a *AsdfManager) IsAvailable(ctx context.Context) bool {
 }
 
 func (a *AsdfManager) Refresh(ctx context.Context) error {
+	if a.offline {
+		return nil
+	}
 	exe, err := a.Path()
 	if err != nil {
 		return err
@@ -235,6 +238,11 @@ func parseAsdfCurrent(output string) ([]pm.PackageUpdate, error) {
 }
 
 func (a *AsdfManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.PackageUpdate, []error, error) {
+	if a.offline {
+		return []pm.PackageUpdate{}, []error{
+			fmt.Errorf("[%s] offline mode: skipping remote version checks", a.Name()),
+		}, nil
+	}
 	exe, err := a.Path()
 	if err != nil {
 		return nil, nil, err

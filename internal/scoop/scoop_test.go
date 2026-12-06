@@ -1,6 +1,9 @@
 package scoop
 
 import (
+	"context"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/karan-banwasi/patchwork/internal/pm"
@@ -191,5 +194,34 @@ func TestScoopManager_ShouldDefer(t *testing.T) {
 		if mgr.ShouldDefer(id) {
 			t.Errorf("expected ShouldDefer(%q) to be false", id)
 		}
+	}
+}
+
+type scoopMockRunner struct {
+	calls [][]string
+}
+
+func (m *scoopMockRunner) Run(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+	m.calls = append(m.calls, args)
+	return nil
+}
+
+func TestScoopManager_OfflineMode(t *testing.T) {
+	mock := &scoopMockRunner{}
+	mgr := NewScoopManager()
+	mgr.runner = mock
+	mgr.SetOffline(true)
+
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("offline refresh failed: %v", err)
+	}
+	if len(mock.calls) != 0 {
+		t.Errorf("expected 0 calls during offline Refresh, got: %v", mock.calls)
+	}
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(mock.calls) != 1 || strings.Join(mock.calls[0], " ") != "status --local" {
+		t.Errorf("expected scoop status --local in offline mode, got: %v", mock.calls)
 	}
 }

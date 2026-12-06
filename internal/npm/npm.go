@@ -224,7 +224,12 @@ func (n *NpmManager) UpgradePackage(ctx context.Context, id string) error {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	if err := runner.Run(ctx, exe, []string{"install", "-g", "--", id + "@latest"}, n.stdin, stdout, stderr); err != nil {
+	args := []string{"install", "-g"}
+	if n.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, "--", id+"@latest")
+	if err := runner.Run(ctx, exe, args, n.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("npm upgrade failed for %s: %w", id, err)
 	}
 	return nil

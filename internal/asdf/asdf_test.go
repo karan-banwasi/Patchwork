@@ -259,3 +259,26 @@ func TestAsdfManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestAsdfManager_OfflineMode(t *testing.T) {
+	called := false
+	mgr := NewAsdfManager()
+	mgr.exePath = "asdf"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			called = true
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	if err := mgr.Refresh(context.Background()); err != nil || called {
+		t.Fatalf("expected offline Refresh to skip without error, got err=%v, called=%v", err, called)
+	}
+	updates, warnings, err := mgr.GetAvailableUpdatesWithWarnings(context.Background())
+	if err != nil || len(updates) != 0 || len(warnings) == 0 || called {
+		t.Fatalf("expected offline skip warning with 0 calls, got updates=%+v, warnings=%v, err=%v, called=%v", updates, warnings, err, called)
+	}
+}

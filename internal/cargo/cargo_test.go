@@ -130,3 +130,29 @@ func TestCargoManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestCargoManager_OfflineInstallFlags(t *testing.T) {
+	var ran [][]string
+	mgr := NewCargoManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if err := mgr.UpgradePackage(context.Background(), "ripgrep"); err != nil {
+		t.Fatalf("offline UpgradePackage failed: %v", err)
+	}
+	if err := mgr.InstallPackage(context.Background(), "fd-find", "10.0.0"); err != nil {
+		t.Fatalf("offline InstallPackage failed: %v", err)
+	}
+	if len(ran) != 2 {
+		t.Fatalf("expected 2 commands, got %d", len(ran))
+	}
+	for i, args := range ran {
+		if !strings.Contains(strings.Join(args, " "), "--offline") {
+			t.Errorf("expected --offline flag in cargo command %d, got: %v", i, args)
+		}
+	}
+}

@@ -16,17 +16,20 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*FlatpakManager)(nil)
-	_ pm.Locator        = (*FlatpakManager)(nil)
-	_ pm.Cleaner        = (*FlatpakManager)(nil)
-	_ pm.BulkUpgrader   = (*FlatpakManager)(nil)
-	_ pm.IOConfigurable = (*FlatpakManager)(nil)
+	_ pm.Manager             = (*FlatpakManager)(nil)
+	_ pm.Locator             = (*FlatpakManager)(nil)
+	_ pm.Cleaner             = (*FlatpakManager)(nil)
+	_ pm.BulkUpgrader        = (*FlatpakManager)(nil)
+	_ pm.OfflineConfigurable = (*FlatpakManager)(nil)
+	_ pm.NetworkDependent    = (*FlatpakManager)(nil)
+	_ pm.IOConfigurable      = (*FlatpakManager)(nil)
 )
 
 // FlatpakManager implements the pm.Manager interface for Linux Flatpak applications.
 type FlatpakManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -46,6 +49,14 @@ func (f *FlatpakManager) Name() string {
 
 func (f *FlatpakManager) Aliases() []string {
 	return []string{"flathub"}
+}
+
+func (f *FlatpakManager) SetOffline(offline bool) {
+	f.offline = offline
+}
+
+func (f *FlatpakManager) RequiresNetwork() bool {
+	return true
 }
 
 func (f *FlatpakManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -217,6 +228,9 @@ func parseFlatpakColumnsRow(rawLine string) (appID, name, ver string, ok bool) {
 }
 
 func (f *FlatpakManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if f.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := f.Path()
 	if err != nil {
 		return nil, err

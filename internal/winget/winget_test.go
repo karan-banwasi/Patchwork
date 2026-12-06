@@ -389,11 +389,13 @@ func TestParseWingetOutput_SecondaryTableDifferentOffsetsAndEllipsis(t *testing.
 }
 
 type wingetVersionMockRunner struct {
-	out string
-	err error
+	called bool
+	out    string
+	err    error
 }
 
 func (m *wingetVersionMockRunner) Run(_ context.Context, _ string, _ []string, _ io.Reader, stdout, _ io.Writer) error {
+	m.called = true
 	if stdout != nil && m.out != "" {
 		_, _ = stdout.Write([]byte(m.out))
 	}
@@ -409,5 +411,19 @@ func TestWingetManager_Version(t *testing.T) {
 	mgr.runner = &wingetVersionMockRunner{err: context.Canceled}
 	if ver, err := mgr.Version(context.Background()); !errors.Is(err, context.Canceled) || ver != "unknown" {
 		t.Errorf("expected unknown + Canceled, got %q, %v", ver, err)
+	}
+}
+
+func TestWingetManager_OfflineMode(t *testing.T) {
+	mock := &wingetVersionMockRunner{}
+	mgr := NewWingetManager()
+	mgr.runner = mock
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil || len(updates) != 0 || mock.called {
+		t.Fatalf("expected 0 updates and 0 runner calls in offline mode, got %+v, %v, called=%v", updates, err, mock.called)
 	}
 }

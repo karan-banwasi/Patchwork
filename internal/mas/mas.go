@@ -17,16 +17,19 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*MasManager)(nil)
-	_ pm.Locator        = (*MasManager)(nil)
-	_ pm.BulkUpgrader   = (*MasManager)(nil)
-	_ pm.IOConfigurable = (*MasManager)(nil)
+	_ pm.Manager             = (*MasManager)(nil)
+	_ pm.Locator             = (*MasManager)(nil)
+	_ pm.BulkUpgrader        = (*MasManager)(nil)
+	_ pm.OfflineConfigurable = (*MasManager)(nil)
+	_ pm.NetworkDependent    = (*MasManager)(nil)
+	_ pm.IOConfigurable      = (*MasManager)(nil)
 )
 
 // MasManager implements the pm.Manager interface for Mac App Store (mas-cli) on macOS.
 type MasManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -46,6 +49,14 @@ func (m *MasManager) Name() string {
 
 func (m *MasManager) Aliases() []string {
 	return []string{"macappstore", "appstore"}
+}
+
+func (m *MasManager) SetOffline(offline bool) {
+	m.offline = offline
+}
+
+func (m *MasManager) RequiresNetwork() bool {
+	return true
 }
 
 func (m *MasManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -138,6 +149,9 @@ func (m *MasManager) UpgradePackages(ctx context.Context, ids []string) error {
 }
 
 func (m *MasManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if m.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := m.Path()
 	if err != nil {
 		return nil, err

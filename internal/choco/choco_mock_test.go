@@ -89,3 +89,16 @@ func TestChocoManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestChocoManager_OfflineMode(t *testing.T) {
+	mock := &mockChocoRunner{}
+	mgr := &ChocoManager{runner: mock}
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil || len(updates) != 0 || mock.ranExe != "" {
+		t.Fatalf("expected 0 updates and 0 runner calls, got %+v, %v, ran=%q", updates, err, mock.ranExe)
+	}
+}

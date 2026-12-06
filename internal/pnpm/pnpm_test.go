@@ -164,3 +164,31 @@ func TestPnpmManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestPnpmManager_OfflineMode(t *testing.T) {
+	var ran [][]string
+	mgr := NewPnpmManager()
+	mgr.exePath = "pnpm"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	if updates, err := mgr.GetAvailableUpdates(context.Background()); err != nil || len(updates) != 0 {
+		t.Fatalf("expected empty updates, got %+v, %v", updates, err)
+	}
+	if len(ran) != 0 {
+		t.Errorf("expected 0 runner calls in offline GetAvailableUpdates, got: %v", ran)
+	}
+	if err := mgr.UpgradePackages(context.Background(), []string{"prettier"}); err != nil {
+		t.Fatalf("offline UpgradePackages failed: %v", err)
+	}
+	if len(ran) != 1 || !strings.Contains(strings.Join(ran[0], " "), "--offline") {
+		t.Errorf("expected --offline flag in pnpm upgrade, got: %v", ran)
+	}
+}

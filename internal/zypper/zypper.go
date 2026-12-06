@@ -16,18 +16,20 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*ZypperManager)(nil)
-	_ pm.Locator        = (*ZypperManager)(nil)
-	_ pm.Cleaner        = (*ZypperManager)(nil)
-	_ pm.Refresher      = (*ZypperManager)(nil)
-	_ pm.BulkUpgrader   = (*ZypperManager)(nil)
-	_ pm.IOConfigurable = (*ZypperManager)(nil)
+	_ pm.Manager             = (*ZypperManager)(nil)
+	_ pm.Locator             = (*ZypperManager)(nil)
+	_ pm.Cleaner             = (*ZypperManager)(nil)
+	_ pm.Refresher           = (*ZypperManager)(nil)
+	_ pm.BulkUpgrader        = (*ZypperManager)(nil)
+	_ pm.OfflineConfigurable = (*ZypperManager)(nil)
+	_ pm.IOConfigurable      = (*ZypperManager)(nil)
 )
 
 // ZypperManager implements the pm.Manager interface for openSUSE / SUSE zypper packages.
 type ZypperManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -47,6 +49,10 @@ func (z *ZypperManager) Name() string {
 
 func (z *ZypperManager) Aliases() []string {
 	return []string{"opensuse", "suse"}
+}
+
+func (z *ZypperManager) SetOffline(offline bool) {
+	z.offline = offline
 }
 
 func (z *ZypperManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -102,6 +108,9 @@ func zypperPath() (string, error) {
 }
 
 func (z *ZypperManager) Refresh(ctx context.Context) error {
+	if z.offline {
+		return nil
+	}
 	exe, err := z.Path()
 	if err != nil {
 		return err
@@ -165,7 +174,12 @@ func (z *ZypperManager) UpgradePackages(ctx context.Context, ids []string) error
 		stderr = io.Discard
 	}
 
-	args := append([]string{"--non-interactive", "update"}, ids...)
+	args := []string{"--non-interactive"}
+	if z.offline {
+		args = append(args, "--no-refresh")
+	}
+	args = append(args, "update")
+	args = append(args, ids...)
 	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, z.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("zypper update failed for %s: %w", strings.Join(ids, ", "), err)
@@ -183,8 +197,9 @@ func (z *ZypperManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUp
 		runner = pm.ExecRunner{}
 	}
 
+	args := []string{"--non-interactive", "--no-refresh", "--terse", "list-updates"}
 	var stdout, stderr bytes.Buffer
-	err = runner.Run(ctx, exe, []string{"--non-interactive", "--no-refresh", "--terse", "list-updates"}, nil, &stdout, &stderr)
+	err = runner.Run(ctx, exe, args, nil, &stdout, &stderr)
 	if err != nil {
 		// zypper returns 0 (no updates), 100 (updates available), 101 (updates available, restart suggested), 106 (some repos skipped)
 		if code, ok := pm.ExtractExitCode(err); !ok || (code != 100 && code != 101 && code != 106) {

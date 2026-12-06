@@ -41,20 +41,20 @@ func NewPnpmManager() *PnpmManager {
 	}
 }
 
-func (p *PnpmManager) SetOffline(offline bool) {
-	p.offline = offline
-}
-
-func (p *PnpmManager) RequiresNetwork() bool {
-	return true
-}
-
 func (p *PnpmManager) Name() string {
 	return "pnpm"
 }
 
 func (p *PnpmManager) Aliases() []string {
 	return []string{"pnpm-global"}
+}
+
+func (p *PnpmManager) SetOffline(offline bool) {
+	p.offline = offline
+}
+
+func (p *PnpmManager) RequiresNetwork() bool {
+	return true
 }
 
 func (p *PnpmManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -138,7 +138,11 @@ func (p *PnpmManager) UpgradePackages(ctx context.Context, ids []string) error {
 		stderr = io.Discard
 	}
 
-	args := append([]string{"update", "-g", "--latest"}, ids...)
+	args := []string{"update", "-g", "--latest"}
+	if p.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, ids...)
 	if err := runner.Run(ctx, exe, args, p.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("pnpm update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
