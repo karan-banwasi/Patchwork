@@ -492,3 +492,41 @@ func TestRollbackCmd_RecordsHistorySkipsInLastAndEnforcesJSON(t *testing.T) {
 		t.Errorf("expected disabled manager error, got: %v", err)
 	}
 }
+
+func TestRollbackCmd_TabCompletions(t *testing.T) {
+	histFile := filepath.Join(t.TempDir(), "history.jsonl")
+	t.Setenv("PATCHWORK_HISTORY", histFile)
+
+	_ = history.Append(history.Entry{
+		RunID:     "20261205T100000Z-aaaa",
+		Timestamp: time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC),
+		Items: []history.Item{
+			{Name: "typescript", ID: "typescript", Manager: "npm", FromVersion: "5.4.0", ToVersion: "5.5.0", Status: "Succeeded"},
+			{Name: "broken", ID: "broken", Manager: "npm", FromVersion: "1.0.0", ToVersion: "2.0.0", Status: "Failed"},
+			{Name: "ripgrep", ID: "ripgrep", Manager: "cargo", FromVersion: "14.0.0", ToVersion: "14.1.0", Status: "Succeeded"},
+		},
+		Succeeded: 2,
+		Failed:    1,
+	})
+
+	rbCmd := newRollbackCmd()
+	completions, _ := rbCmd.ValidArgsFunction(rbCmd, nil, "")
+	joined := strings.Join(completions, "\n")
+	if !strings.Contains(joined, "typescript\t") || !strings.Contains(joined, "ripgrep\t") {
+		t.Errorf("expected succeeded packages in rollback completions, got:\n%s", joined)
+	}
+	if strings.Contains(joined, "broken\t") {
+		t.Errorf("did not expect failed package in rollback completions:\n%s", joined)
+	}
+
+	_ = rbCmd.Flags().Set("manager", "cargo")
+	filtered, _ := rbCmd.ValidArgsFunction(rbCmd, nil, "")
+	if len(filtered) != 1 || !strings.HasPrefix(filtered[0], "ripgrep\t") {
+		t.Errorf("expected manager-filtered rollback completion for ripgrep, got: %v", filtered)
+	}
+
+	runComps, _ := completeRollbackRunIDs(rbCmd, nil, "20261205")
+	if len(runComps) != 1 || !strings.HasPrefix(runComps[0], "20261205T100000Z-aaaa\t") {
+		t.Errorf("expected run ID completion, got: %v", runComps)
+	}
+}

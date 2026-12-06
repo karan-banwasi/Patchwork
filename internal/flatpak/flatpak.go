@@ -16,17 +16,24 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*FlatpakManager)(nil)
-	_ pm.Locator        = (*FlatpakManager)(nil)
-	_ pm.Cleaner        = (*FlatpakManager)(nil)
-	_ pm.BulkUpgrader   = (*FlatpakManager)(nil)
-	_ pm.IOConfigurable = (*FlatpakManager)(nil)
+	_ pm.Manager              = (*FlatpakManager)(nil)
+	_ pm.Locator              = (*FlatpakManager)(nil)
+	_ pm.Cleaner              = (*FlatpakManager)(nil)
+	_ pm.BulkUpgrader         = (*FlatpakManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*FlatpakManager)(nil)
+	_ pm.OfflineConfigurable  = (*FlatpakManager)(nil)
+	_ pm.NetworkDependent     = (*FlatpakManager)(nil)
+	_ pm.IOConfigurable       = (*FlatpakManager)(nil)
 )
 
 // FlatpakManager implements the pm.Manager interface for Linux Flatpak applications.
+//
+// Rollback note: `flatpak` does not implement pm.Rollbackable because ostree
+// history relies on opaque 64-character commit hashes rather than semver strings.
 type FlatpakManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -46,6 +53,14 @@ func (f *FlatpakManager) Name() string {
 
 func (f *FlatpakManager) Aliases() []string {
 	return []string{"flathub"}
+}
+
+func (f *FlatpakManager) SetOffline(offline bool) {
+	f.offline = offline
+}
+
+func (f *FlatpakManager) RequiresNetwork() bool {
+	return true
 }
 
 func (f *FlatpakManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -74,19 +89,8 @@ func (f *FlatpakManager) Path() (string, error) {
 }
 
 func (f *FlatpakManager) Version(ctx context.Context) (string, error) {
-	exe, err := f.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimPrefix(strings.TrimSpace(lines[0]), "Flatpak "), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, f.runner, f.Path, "flatpak", "--version")
+	return strings.TrimPrefix(pm.FirstLine(out), "Flatpak "), err
 }
 
 func (f *FlatpakManager) IsAvailable(ctx context.Context) bool {
@@ -114,6 +118,7 @@ func flatpakPath() (string, error) {
 func (f *FlatpakManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := f.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := f.runner
@@ -159,6 +164,11 @@ func (f *FlatpakManager) UpgradePackages(ctx context.Context, ids []string) erro
 		return fmt.Errorf("flatpak update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple Flatpak applications and reports per-package outcomes.
+func (f *FlatpakManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, f.ValidateID, f.UpgradePackages, f.UpgradePackage)
 }
 
 func (f *FlatpakManager) queryInstalledApps(ctx context.Context, exe string, runner pm.Runner) map[string]string {
@@ -228,6 +238,9 @@ func parseFlatpakColumnsRow(rawLine string) (appID, name, ver string, ok bool) {
 }
 
 func (f *FlatpakManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if f.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := f.Path()
 	if err != nil {
 		return nil, err

@@ -11,6 +11,7 @@ import (
 	"github.com/karan-banwasi/patchwork/internal/pipx"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/pnpm"
+	"github.com/karan-banwasi/patchwork/internal/psresource"
 	"github.com/karan-banwasi/patchwork/internal/rustup"
 	"github.com/karan-banwasi/patchwork/internal/uv"
 	"github.com/karan-banwasi/patchwork/internal/vscode"
@@ -18,6 +19,7 @@ import (
 
 func crossPlatformManagers() []pm.Manager {
 	return []pm.Manager{
+		psresource.NewPSResourceManager(),
 		npm.NewNpmManager(),
 		pnpm.NewPnpmManager(),
 		bun.NewBunManager(),

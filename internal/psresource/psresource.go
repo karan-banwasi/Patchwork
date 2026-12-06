@@ -15,12 +15,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*PSResourceManager)(nil)
-	_ pm.Locator             = (*PSResourceManager)(nil)
-	_ pm.OfflineConfigurable = (*PSResourceManager)(nil)
-	_ pm.NetworkDependent    = (*PSResourceManager)(nil)
-	_ pm.OptionsConfigurable = (*PSResourceManager)(nil)
-	_ pm.IOConfigurable      = (*PSResourceManager)(nil)
+	_ pm.Manager              = (*PSResourceManager)(nil)
+	_ pm.Locator              = (*PSResourceManager)(nil)
+	_ pm.BulkUpgrader         = (*PSResourceManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*PSResourceManager)(nil)
+	_ pm.OfflineConfigurable  = (*PSResourceManager)(nil)
+	_ pm.NetworkDependent     = (*PSResourceManager)(nil)
+	_ pm.OptionsConfigurable  = (*PSResourceManager)(nil)
+	_ pm.IOConfigurable       = (*PSResourceManager)(nil)
 )
 
 // PSResourceManager implements the pm.Manager interface for PowerShell modules via Microsoft.PowerShell.PSResourceGet.
@@ -284,4 +286,57 @@ func (p *PSResourceManager) UpgradePackage(ctx context.Context, id string) error
 		return fmt.Errorf("psresource update failed for %s: %w", id, err)
 	}
 	return nil
+}
+
+// UpgradePackages upgrades one or more PowerShell modules in a single Update-PSResource invocation.
+func (p *PSResourceManager) UpgradePackages(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if len(ids) == 1 {
+		return p.UpgradePackage(ctx, ids[0])
+	}
+	for _, id := range ids {
+		if err := p.ValidateID(id); err != nil {
+			return err
+		}
+	}
+	exe, err := p.resolveExe()
+	if err != nil {
+		return err
+	}
+
+	scriptBlock := "& { Update-PSResource -Name ([string[]]$args) -Confirm:$false }"
+	if p.TrustRepository {
+		scriptBlock = "& { Update-PSResource -Name ([string[]]$args) -TrustRepository -Confirm:$false }"
+	}
+
+	runner := p.runner
+	if runner == nil {
+		runner = pm.ExecRunner{}
+	}
+	stdout := p.stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := p.stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	var stderrBuf bytes.Buffer
+	args := append([]string{"-NoProfile", "-NonInteractive", "-Command", scriptBlock}, ids...)
+	if err := runner.Run(ctx, exe, args, p.stdin, stdout, io.MultiWriter(stderr, &stderrBuf)); err != nil {
+		errText := strings.TrimSpace(stderrBuf.String())
+		if !p.TrustRepository && (strings.Contains(strings.ToLower(errText), "untrusted") || strings.Contains(strings.ToLower(errText), "trust")) {
+			return fmt.Errorf("psresource update failed for %s (repository is not trusted; run Set-PSResourceRepository -Trusted or pass --trust-repository): %w", strings.Join(ids, ", "), err)
+		}
+		return fmt.Errorf("psresource update failed for %s: %w", strings.Join(ids, ", "), err)
+	}
+	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple PowerShell modules and reports per-package outcomes.
+func (p *PSResourceManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, p.ValidateID, p.UpgradePackages, p.UpgradePackage)
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -91,20 +90,14 @@ func (u *UvManager) Path() (string, error) {
 }
 
 func (u *UvManager) Version(ctx context.Context) (string, error) {
-	exe, err := uvPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimPrefix(strings.TrimSpace(string(out)), "uv "), nil
+	out, err := pm.RunVersion(ctx, u.runner, u.Path, "uv", "--version")
+	return strings.TrimPrefix(out, "uv "), err
 }
 
 func (u *UvManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := uvPath()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	fmt.Fprintln(out, "--- Pruning uv cache ---")
@@ -225,9 +218,9 @@ func (u *UvManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.P
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(tools) {
-			return nil, nil, fmt.Errorf("failed to check any uv tools (0 of %d checked): %v", len(tools), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any uv tools (0 of %d checked): %w", len(tools), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d tools could not be checked; network error: %v", u.Name(), len(lookupErrs), len(tools), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d tools could not be checked; network error: %w", u.Name(), len(lookupErrs), len(tools), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

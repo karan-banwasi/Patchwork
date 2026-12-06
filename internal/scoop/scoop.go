@@ -16,19 +16,24 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*ScoopManager)(nil)
-	_ pm.Locator        = (*ScoopManager)(nil)
-	_ pm.Cleaner        = (*ScoopManager)(nil)
-	_ pm.Refresher      = (*ScoopManager)(nil)
-	_ pm.IOConfigurable = (*ScoopManager)(nil)
+	_ pm.Manager              = (*ScoopManager)(nil)
+	_ pm.Locator              = (*ScoopManager)(nil)
+	_ pm.Cleaner              = (*ScoopManager)(nil)
+	_ pm.Deferrer             = (*ScoopManager)(nil)
+	_ pm.Refresher            = (*ScoopManager)(nil)
+	_ pm.BulkUpgrader         = (*ScoopManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*ScoopManager)(nil)
+	_ pm.OfflineConfigurable  = (*ScoopManager)(nil)
+	_ pm.IOConfigurable       = (*ScoopManager)(nil)
 )
 
 // ScoopManager implements the pm.Manager interface for Scoop package manager.
 type ScoopManager struct {
-	runner pm.Runner
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	runner  pm.Runner
+	offline bool
+	stdin   io.Reader
+	stdout  io.Writer
+	stderr  io.Writer
 }
 
 // NewScoopManager creates a new instance of ScoopManager.
@@ -46,6 +51,10 @@ func (s *ScoopManager) Name() string {
 
 func (s *ScoopManager) Aliases() []string {
 	return nil
+}
+
+func (s *ScoopManager) SetOffline(offline bool) {
+	s.offline = offline
 }
 
 func (s *ScoopManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -66,6 +75,20 @@ func (s *ScoopManager) ValidateID(id string) error {
 	return pm.ValidateScoopID(id)
 }
 
+// ShouldDefer reports whether upgrading id may close or restart the host shell or terminal.
+func (s *ScoopManager) ShouldDefer(id string) bool {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
+		norm = norm[idx+1:]
+	}
+	switch norm {
+	case "pwsh", "pwsh-beta", "powershell", "windows-terminal", "windows-terminal-preview":
+		return true
+	default:
+		return false
+	}
+}
+
 // Path resolves the path to the scoop CLI executable.
 func (s *ScoopManager) Path() (string, error) {
 	return scoopPath()
@@ -83,6 +106,7 @@ func (s *ScoopManager) Version(ctx context.Context) (string, error) {
 func (s *ScoopManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := scoopPath()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	fmt.Fprintln(out, "--- Cleaning up Scoop (old versions & download cache) ---")
@@ -103,7 +127,10 @@ func (s *ScoopManager) IsAvailable(ctx context.Context) bool {
 
 // Refresh updates local Scoop buckets so subsequent `scoop status` calls compare against upstream manifests.
 func (s *ScoopManager) Refresh(ctx context.Context) error {
-	exe, err := scoopPath()
+	if s.offline {
+		return nil
+	}
+	exe, err := s.resolveExe()
 	if err != nil {
 		return err
 	}
@@ -129,6 +156,7 @@ func scoopPath() (string, error) {
 		if envVal := os.Getenv(envKey); envVal != "" {
 			for _, shim := range []string{"scoop.cmd", "scoop.exe"} {
 				path := filepath.Join(envVal, "shims", shim)
+				//nolint:gosec // G703: SCOOP/SCOOP_GLOBAL env vars intentionally specify user's Scoop root
 				if _, err := os.Stat(path); err == nil {
 					return path, nil
 				}
@@ -139,10 +167,12 @@ func scoopPath() (string, error) {
 	userProfile := os.Getenv("USERPROFILE")
 	if userProfile != "" {
 		shimCmd := filepath.Join(userProfile, "scoop", "shims", "scoop.cmd")
+		//nolint:gosec // G703: standard %USERPROFILE%\scoop shim lookup
 		if _, err := os.Stat(shimCmd); err == nil {
 			return shimCmd, nil
 		}
 		shimExe := filepath.Join(userProfile, "scoop", "shims", "scoop.exe")
+		//nolint:gosec // G703: standard %USERPROFILE%\scoop shim lookup
 		if _, err := os.Stat(shimExe); err == nil {
 			return shimExe, nil
 		}
@@ -157,7 +187,7 @@ func scoopPath() (string, error) {
 
 // GetAvailableUpdates runs `scoop status` (read-only) to retrieve outdated packages.
 func (s *ScoopManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
-	exe, err := scoopPath()
+	exe, err := s.resolveExe()
 	if err != nil {
 		return nil, err
 	}
@@ -167,8 +197,13 @@ func (s *ScoopManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpd
 		runner = pm.ExecRunner{}
 	}
 
+	args := []string{"status"}
+	if s.offline {
+		args = []string{"status", "--local"}
+	}
+
 	var stdout, stderr bytes.Buffer
-	err = runner.Run(ctx, exe, []string{"status"}, nil, &stdout, &stderr)
+	err = runner.Run(ctx, exe, args, nil, &stdout, &stderr)
 	outputStr := stdout.String()
 	stderrStr := strings.TrimSpace(stderr.String())
 

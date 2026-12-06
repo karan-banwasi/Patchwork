@@ -17,18 +17,25 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*BrewManager)(nil)
-	_ pm.Locator        = (*BrewManager)(nil)
-	_ pm.Cleaner        = (*BrewManager)(nil)
-	_ pm.Refresher      = (*BrewManager)(nil)
-	_ pm.BulkUpgrader   = (*BrewManager)(nil)
-	_ pm.IOConfigurable = (*BrewManager)(nil)
+	_ pm.Manager              = (*BrewManager)(nil)
+	_ pm.Locator              = (*BrewManager)(nil)
+	_ pm.Cleaner              = (*BrewManager)(nil)
+	_ pm.Refresher            = (*BrewManager)(nil)
+	_ pm.BulkUpgrader         = (*BrewManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*BrewManager)(nil)
+	_ pm.OfflineConfigurable  = (*BrewManager)(nil)
+	_ pm.IOConfigurable       = (*BrewManager)(nil)
 )
 
 // BrewManager implements the pm.Manager interface for Homebrew formulas and casks.
+//
+// Rollback note: Homebrew does not implement pm.Rollbackable because `brew` removes
+// unlinked/historical formula versions from taps and does not support arbitrary
+// versioned downgrades safely without custom tap extraction.
 type BrewManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -48,6 +55,10 @@ func (b *BrewManager) Name() string {
 
 func (b *BrewManager) Aliases() []string {
 	return []string{"homebrew"}
+}
+
+func (b *BrewManager) SetOffline(offline bool) {
+	b.offline = offline
 }
 
 func (b *BrewManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -76,19 +87,8 @@ func (b *BrewManager) Path() (string, error) {
 }
 
 func (b *BrewManager) Version(ctx context.Context) (string, error) {
-	exe, err := b.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, b.runner, b.Path, "brew", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (b *BrewManager) IsAvailable(ctx context.Context) bool {
@@ -97,6 +97,9 @@ func (b *BrewManager) IsAvailable(ctx context.Context) bool {
 }
 
 func (b *BrewManager) Refresh(ctx context.Context) error {
+	if b.offline {
+		return nil
+	}
 	exe, err := b.Path()
 	if err != nil {
 		return err
@@ -118,6 +121,7 @@ func (b *BrewManager) Refresh(ctx context.Context) error {
 func (b *BrewManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := b.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	fmt.Fprintln(out, "--- Cleaning up Homebrew cache and old versions ---")
@@ -165,6 +169,11 @@ func (b *BrewManager) UpgradePackages(ctx context.Context, ids []string) error {
 	return nil
 }
 
+// UpgradePackagesDetailed upgrades multiple Homebrew packages and reports per-package outcomes.
+func (b *BrewManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, b.ValidateID, b.UpgradePackages, b.UpgradePackage)
+}
+
 func (b *BrewManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
 	exe, err := b.Path()
 	if err != nil {
@@ -199,6 +208,7 @@ func brewPath() (string, error) {
 		standardPaths = append(standardPaths, filepath.Join(home, ".linuxbrew", "bin", "brew"))
 	}
 	for _, p := range standardPaths {
+		//nolint:gosec // G703: standard Homebrew installation path lookup (including $HOME/.linuxbrew)
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p, nil
 		}

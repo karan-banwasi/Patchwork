@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -22,13 +21,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*VSCodeManager)(nil)
-	_ pm.Locator             = (*VSCodeManager)(nil)
-	_ pm.BulkUpgrader        = (*VSCodeManager)(nil)
-	_ pm.WarningFetcher      = (*VSCodeManager)(nil)
-	_ pm.OfflineConfigurable = (*VSCodeManager)(nil)
-	_ pm.NetworkDependent    = (*VSCodeManager)(nil)
-	_ pm.IOConfigurable      = (*VSCodeManager)(nil)
+	_ pm.Manager              = (*VSCodeManager)(nil)
+	_ pm.Locator              = (*VSCodeManager)(nil)
+	_ pm.BulkUpgrader         = (*VSCodeManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*VSCodeManager)(nil)
+	_ pm.WarningFetcher       = (*VSCodeManager)(nil)
+	_ pm.OfflineConfigurable  = (*VSCodeManager)(nil)
+	_ pm.NetworkDependent     = (*VSCodeManager)(nil)
+	_ pm.IOConfigurable       = (*VSCodeManager)(nil)
 )
 
 // VSCodeManager implements the pm.Manager interface for Visual Studio Code extensions.
@@ -103,19 +103,8 @@ func (v *VSCodeManager) Path() (string, error) {
 }
 
 func (v *VSCodeManager) Version(ctx context.Context) (string, error) {
-	exe, err := v.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, v.runner, v.Path, "code", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (v *VSCodeManager) IsAvailable(ctx context.Context) bool {
@@ -162,6 +151,11 @@ func (v *VSCodeManager) UpgradePackages(ctx context.Context, ids []string) error
 		return fmt.Errorf("code install extension failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple VS Code extensions and reports per-package outcomes.
+func (v *VSCodeManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, v.ValidateID, v.UpgradePackages, v.UpgradePackage)
 }
 
 var vscodeLineRegex = regexp.MustCompile(`^([a-zA-Z0-9.\-_]+\.[a-zA-Z0-9.\-_]+)@([0-9][^\s]*)$`)
@@ -427,9 +421,9 @@ func (v *VSCodeManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(installed) {
-			return nil, nil, fmt.Errorf("failed to check any extensions (0 of %d checked): %v", len(installed), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any extensions (0 of %d checked): %w", len(installed), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d extensions could not be checked; network error: %v", v.Name(), len(lookupErrs), len(installed), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d extensions could not be checked; network error: %w", v.Name(), len(lookupErrs), len(installed), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

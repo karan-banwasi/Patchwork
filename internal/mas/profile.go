@@ -97,6 +97,10 @@ func (m *MasManager) InstallPackage(ctx context.Context, id, version string) err
 		stderr = io.Discard
 	}
 
+	if version != "" {
+		fmt.Fprintf(stderr, "Warning: [mas] versioned install (%s) is not supported; installing latest version of %s\n", version, id)
+	}
+
 	if err := runner.Run(ctx, exe, []string{"install", id}, m.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("mas install failed for %s: %w", id, err)
 	}

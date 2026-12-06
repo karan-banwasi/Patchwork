@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -44,20 +43,20 @@ func NewAsdfManager() *AsdfManager {
 	}
 }
 
-func (a *AsdfManager) SetOffline(offline bool) {
-	a.offline = offline
-}
-
-func (a *AsdfManager) RequiresNetwork() bool {
-	return true
-}
-
 func (a *AsdfManager) Name() string {
 	return "asdf"
 }
 
 func (a *AsdfManager) Aliases() []string {
 	return []string{}
+}
+
+func (a *AsdfManager) SetOffline(offline bool) {
+	a.offline = offline
+}
+
+func (a *AsdfManager) RequiresNetwork() bool {
+	return true
 }
 
 func (a *AsdfManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -91,6 +90,7 @@ func asdfPath() (string, error) {
 	}
 	if home := os.Getenv("HOME"); home != "" {
 		p := filepath.Join(home, ".asdf", "bin", "asdf")
+		//nolint:gosec // G703: standard $HOME/.asdf binary lookup
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p, nil
 		}
@@ -99,19 +99,8 @@ func asdfPath() (string, error) {
 }
 
 func (a *AsdfManager) Version(ctx context.Context) (string, error) {
-	exe, err := a.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, a.runner, a.Path, "asdf", "version")
+	return pm.FirstLine(out), err
 }
 
 func (a *AsdfManager) IsAvailable(ctx context.Context) bool {
@@ -120,6 +109,9 @@ func (a *AsdfManager) IsAvailable(ctx context.Context) bool {
 }
 
 func (a *AsdfManager) Refresh(ctx context.Context) error {
+	if a.offline {
+		return nil
+	}
 	exe, err := a.Path()
 	if err != nil {
 		return err
@@ -142,7 +134,7 @@ func activateVersion(ctx context.Context, runner pm.Runner, exe, id, ver string,
 	if err := runner.Run(ctx, exe, []string{"set", "-u", id, ver}, stdin, stdout, stderr); err != nil {
 		// Fall back to `asdf global` for asdf <= 0.15
 		if globalErr := runner.Run(ctx, exe, []string{"global", id, ver}, stdin, stdout, stderr); globalErr != nil {
-			return fmt.Errorf("asdf set -u / global failed for %s %s: %w (fallback: %v)", id, ver, err, globalErr)
+			return fmt.Errorf("asdf set -u / global failed for %s %s: %w (fallback: %w)", id, ver, err, globalErr)
 		}
 	}
 	return nil
@@ -247,6 +239,11 @@ func parseAsdfCurrent(output string) ([]pm.PackageUpdate, error) {
 }
 
 func (a *AsdfManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.PackageUpdate, []error, error) {
+	if a.offline {
+		return []pm.PackageUpdate{}, []error{
+			fmt.Errorf("[%s] offline mode: skipping remote version checks", a.Name()),
+		}, nil
+	}
 	exe, err := a.Path()
 	if err != nil {
 		return nil, nil, err
@@ -318,9 +315,9 @@ func (a *AsdfManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(installed) {
-			return nil, nil, fmt.Errorf("failed to check any asdf tools (0 of %d checked): %v", len(installed), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any asdf tools (0 of %d checked): %w", len(installed), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d tools could not be checked; lookup error: %v", a.Name(), len(lookupErrs), len(installed), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d tools could not be checked; lookup error: %w", a.Name(), len(lookupErrs), len(installed), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

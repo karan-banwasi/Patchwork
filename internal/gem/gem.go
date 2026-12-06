@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -15,13 +14,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*GemManager)(nil)
-	_ pm.Locator             = (*GemManager)(nil)
-	_ pm.Cleaner             = (*GemManager)(nil)
-	_ pm.BulkUpgrader        = (*GemManager)(nil)
-	_ pm.IOConfigurable      = (*GemManager)(nil)
-	_ pm.OfflineConfigurable = (*GemManager)(nil)
-	_ pm.NetworkDependent    = (*GemManager)(nil)
+	_ pm.Manager              = (*GemManager)(nil)
+	_ pm.Locator              = (*GemManager)(nil)
+	_ pm.Cleaner              = (*GemManager)(nil)
+	_ pm.BulkUpgrader         = (*GemManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*GemManager)(nil)
+	_ pm.IOConfigurable       = (*GemManager)(nil)
+	_ pm.OfflineConfigurable  = (*GemManager)(nil)
+	_ pm.NetworkDependent     = (*GemManager)(nil)
 )
 
 // GemManager implements the pm.Manager interface for RubyGems.
@@ -42,20 +42,20 @@ func NewGemManager() *GemManager {
 	}
 }
 
-func (g *GemManager) SetOffline(offline bool) {
-	g.offline = offline
-}
-
-func (g *GemManager) RequiresNetwork() bool {
-	return true
-}
-
 func (g *GemManager) Name() string {
 	return "gem"
 }
 
 func (g *GemManager) Aliases() []string {
 	return []string{"rubygems", "ruby"}
+}
+
+func (g *GemManager) SetOffline(offline bool) {
+	g.offline = offline
+}
+
+func (g *GemManager) RequiresNetwork() bool {
+	return true
 }
 
 func (g *GemManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -87,19 +87,8 @@ func (g *GemManager) Path() (string, error) {
 }
 
 func (g *GemManager) Version(ctx context.Context) (string, error) {
-	exe, err := g.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, g.runner, g.Path, "gem", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (g *GemManager) IsAvailable(ctx context.Context) bool {
@@ -110,6 +99,7 @@ func (g *GemManager) IsAvailable(ctx context.Context) bool {
 func (g *GemManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := g.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := g.runner
@@ -155,6 +145,11 @@ func (g *GemManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("gem update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple RubyGems and reports per-package outcomes.
+func (g *GemManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, g.ValidateID, g.UpgradePackages, g.UpgradePackage)
 }
 
 func (g *GemManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

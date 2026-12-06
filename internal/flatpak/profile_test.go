@@ -1,6 +1,7 @@
 package flatpak
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 )
 
 type mockProfileRunner struct {
+	calls   [][]string
 	ranArgs []string
 	stdout  string
 	stderr  string
@@ -17,6 +19,7 @@ type mockProfileRunner struct {
 
 func (m *mockProfileRunner) Run(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	m.ranArgs = append([]string(nil), args...)
+	m.calls = append(m.calls, append([]string(nil), args...))
 	if stdout != nil && m.stdout != "" {
 		_, _ = stdout.Write([]byte(m.stdout))
 	}
@@ -66,6 +69,28 @@ func TestFlatpak_InstallPackage(t *testing.T) {
 	}
 	if strings.Join(mock.ranArgs, " ") != "install -y org.mozilla.firefox" {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
+	}
+
+	var errBuf bytes.Buffer
+	mgr.SetIO(nil, nil, &errBuf)
+	if err := mgr.InstallPackage(context.Background(), "org.mozilla.firefox", "126.0"); err != nil {
+		t.Fatalf("InstallPackage semver failed: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "versioned install (126.0) is not supported") {
+		t.Errorf("expected warning for non-commit version, got: %q", errBuf.String())
+	}
+
+	errBuf.Reset()
+	mock.calls = nil
+	commit := strings.Repeat("a1b2c3d4", 8) // 64 hex chars
+	if err := mgr.InstallPackage(context.Background(), "org.mozilla.firefox", commit); err != nil {
+		t.Fatalf("InstallPackage commit failed: %v", err)
+	}
+	if errBuf.Len() != 0 {
+		t.Errorf("unexpected warning for 64-char commit hash: %q", errBuf.String())
+	}
+	if len(mock.calls) != 2 || strings.Join(mock.calls[1], " ") != "update -y --commit="+commit+" org.mozilla.firefox" {
+		t.Errorf("expected install + update --commit, got: %v", mock.calls)
 	}
 
 	if err := mgr.InstallPackage(context.Background(), "bad", ""); err == nil {

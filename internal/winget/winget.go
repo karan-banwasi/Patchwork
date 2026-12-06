@@ -18,6 +18,8 @@ var (
 	_ pm.Manager             = (*WingetManager)(nil)
 	_ pm.Locator             = (*WingetManager)(nil)
 	_ pm.Deferrer            = (*WingetManager)(nil)
+	_ pm.OfflineConfigurable = (*WingetManager)(nil)
+	_ pm.NetworkDependent    = (*WingetManager)(nil)
 	_ pm.OptionsConfigurable = (*WingetManager)(nil)
 	_ pm.IOConfigurable      = (*WingetManager)(nil)
 )
@@ -28,6 +30,7 @@ const WingetNoApplicableUpgradeExitCode = 0x8A15002B
 // WingetManager implements the pm.Manager interface for Windows Package Manager (winget).
 type WingetManager struct {
 	AcceptAgreements bool
+	offline          bool
 	runner           pm.Runner
 	stdin            io.Reader
 	stdout           io.Writer
@@ -50,6 +53,14 @@ func (w *WingetManager) Name() string {
 
 func (w *WingetManager) Aliases() []string {
 	return nil
+}
+
+func (w *WingetManager) SetOffline(offline bool) {
+	w.offline = offline
+}
+
+func (w *WingetManager) RequiresNetwork() bool {
+	return true
 }
 
 func (w *WingetManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -87,15 +98,7 @@ func (w *WingetManager) Path() (string, error) {
 
 // Version returns the installed winget version string.
 func (w *WingetManager) Version(ctx context.Context) (string, error) {
-	exe, err := wingetPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return pm.RunVersion(ctx, w.runner, w.Path, "winget", "--version")
 }
 
 func (w *WingetManager) IsAvailable(ctx context.Context) bool {
@@ -111,6 +114,7 @@ func wingetPath() (string, error) {
 		return exec.LookPath("winget.exe")
 	}
 	path := filepath.Join(localAppData, "Microsoft", "WindowsApps", "winget.exe")
+	//nolint:gosec // G703: %LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe lookup
 	if _, err := os.Stat(path); err != nil {
 		if fallbackPath, errLook := exec.LookPath("winget.exe"); errLook == nil {
 			return fallbackPath, nil
@@ -131,6 +135,9 @@ func isNoApplicableUpgradeExitCode(err error) bool {
 
 // GetAvailableUpdates runs `winget upgrade` to fetch packages that have updates available.
 func (w *WingetManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if w.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := wingetPath()
 	if err != nil {
 		return nil, err

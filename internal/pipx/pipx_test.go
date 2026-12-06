@@ -204,3 +204,26 @@ func TestPipx_SuffixedVenvAndSkipsLocalVCSSpecs(t *testing.T) {
 		t.Errorf("expected only PyPI package 'black' queried (skipping local/git), got %v", queried)
 	}
 }
+
+func TestPipxManager_Version(t *testing.T) {
+	mgr := NewPipxManager()
+	mgr.exePath = "pipx"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("1.6.0\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "1.6.0" {
+		t.Fatalf("expected 1.6.0, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

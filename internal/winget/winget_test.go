@@ -1,7 +1,9 @@
 package winget
 
 import (
+	"context"
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -383,5 +385,45 @@ func TestParseWingetOutput_SecondaryTableDifferentOffsetsAndEllipsis(t *testing.
 	}
 	if updates[1].Id != "Vendor.PinnedTool" || updates[1].AvailableVersion != "2.0.0" {
 		t.Errorf("expected secondary table row parsed accurately, got %+v", updates[1])
+	}
+}
+
+type wingetVersionMockRunner struct {
+	called bool
+	out    string
+	err    error
+}
+
+func (m *wingetVersionMockRunner) Run(_ context.Context, _ string, _ []string, _ io.Reader, stdout, _ io.Writer) error {
+	m.called = true
+	if stdout != nil && m.out != "" {
+		_, _ = stdout.Write([]byte(m.out))
+	}
+	return m.err
+}
+
+func TestWingetManager_Version(t *testing.T) {
+	mgr := &WingetManager{runner: &wingetVersionMockRunner{out: "v1.8.1911\n"}}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "v1.8.1911" {
+		t.Fatalf("expected v1.8.1911, got %q, %v", ver, err)
+	}
+	mgr.runner = &wingetVersionMockRunner{err: context.Canceled}
+	if ver, err := mgr.Version(context.Background()); !errors.Is(err, context.Canceled) || ver != "unknown" {
+		t.Errorf("expected unknown + Canceled, got %q, %v", ver, err)
+	}
+}
+
+func TestWingetManager_OfflineMode(t *testing.T) {
+	mock := &wingetVersionMockRunner{}
+	mgr := NewWingetManager()
+	mgr.runner = mock
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	updates, err := mgr.GetAvailableUpdates(context.Background())
+	if err != nil || len(updates) != 0 || mock.called {
+		t.Fatalf("expected 0 updates and 0 runner calls in offline mode, got %+v, %v, called=%v", updates, err, mock.called)
 	}
 }

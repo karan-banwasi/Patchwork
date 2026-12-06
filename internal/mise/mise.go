@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strings"
 
@@ -15,13 +14,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*MiseManager)(nil)
-	_ pm.Locator             = (*MiseManager)(nil)
-	_ pm.Cleaner             = (*MiseManager)(nil)
-	_ pm.BulkUpgrader        = (*MiseManager)(nil)
-	_ pm.IOConfigurable      = (*MiseManager)(nil)
-	_ pm.OfflineConfigurable = (*MiseManager)(nil)
-	_ pm.NetworkDependent    = (*MiseManager)(nil)
+	_ pm.Manager              = (*MiseManager)(nil)
+	_ pm.Locator              = (*MiseManager)(nil)
+	_ pm.Cleaner              = (*MiseManager)(nil)
+	_ pm.BulkUpgrader         = (*MiseManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*MiseManager)(nil)
+	_ pm.IOConfigurable       = (*MiseManager)(nil)
+	_ pm.OfflineConfigurable  = (*MiseManager)(nil)
+	_ pm.NetworkDependent     = (*MiseManager)(nil)
 )
 
 // MiseManager implements the pm.Manager interface for mise-en-place runtime tools.
@@ -42,20 +42,20 @@ func NewMiseManager() *MiseManager {
 	}
 }
 
-func (m *MiseManager) SetOffline(offline bool) {
-	m.offline = offline
-}
-
-func (m *MiseManager) RequiresNetwork() bool {
-	return true
-}
-
 func (m *MiseManager) Name() string {
 	return "mise"
 }
 
 func (m *MiseManager) Aliases() []string {
 	return []string{"rtx"}
+}
+
+func (m *MiseManager) SetOffline(offline bool) {
+	m.offline = offline
+}
+
+func (m *MiseManager) RequiresNetwork() bool {
+	return true
 }
 
 func (m *MiseManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -87,19 +87,8 @@ func (m *MiseManager) Path() (string, error) {
 }
 
 func (m *MiseManager) Version(ctx context.Context) (string, error) {
-	exe, err := m.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, m.runner, m.Path, "mise", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (m *MiseManager) IsAvailable(ctx context.Context) bool {
@@ -110,6 +99,7 @@ func (m *MiseManager) IsAvailable(ctx context.Context) bool {
 func (m *MiseManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := m.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := m.runner
@@ -155,6 +145,11 @@ func (m *MiseManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("mise upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple mise tools and reports per-package outcomes.
+func (m *MiseManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, m.ValidateID, m.UpgradePackages, m.UpgradePackage)
 }
 
 func (m *MiseManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

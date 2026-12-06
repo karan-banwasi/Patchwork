@@ -1,6 +1,9 @@
 package scoop
 
 import (
+	"context"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/karan-banwasi/patchwork/internal/pm"
@@ -163,5 +166,97 @@ func TestParseScoopOutput_FiltersHeldRemovedFailedAndBlankLatest(t *testing.T) {
 	}
 	if len(updates) != 1 || updates[0].Id != "goodpkg" {
 		t.Fatalf("expected only goodpkg, got: %+v", updates)
+	}
+}
+
+func TestScoopManager_ShouldDefer(t *testing.T) {
+	mgr := NewScoopManager()
+	var _ pm.Deferrer = mgr
+
+	deferCases := []string{
+		"pwsh",
+		"PWSH",
+		"main/pwsh",
+		"versions/pwsh-beta",
+		"powershell",
+		"extras/windows-terminal",
+		"windows-terminal-preview",
+		"  extras/Windows-Terminal  ",
+	}
+	for _, id := range deferCases {
+		if !mgr.ShouldDefer(id) {
+			t.Errorf("expected ShouldDefer(%q) to be true", id)
+		}
+	}
+
+	nonDeferCases := []string{"git", "curl", "main/7zip", "posh-git", ""}
+	for _, id := range nonDeferCases {
+		if mgr.ShouldDefer(id) {
+			t.Errorf("expected ShouldDefer(%q) to be false", id)
+		}
+	}
+}
+
+type scoopMockRunner struct {
+	calls [][]string
+}
+
+func (m *scoopMockRunner) Run(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+	m.calls = append(m.calls, args)
+	return nil
+}
+
+type scoopDetailedMockRunner struct {
+	calls [][]string
+}
+
+func (m *scoopDetailedMockRunner) Run(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+	m.calls = append(m.calls, append([]string(nil), args...))
+	if len(args) > 2 {
+		return context.DeadlineExceeded // fail bulk call to trigger fallback
+	}
+	if len(args) == 2 && args[1] == "badpkg" {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestScoopManager_BulkAndDetailed(t *testing.T) {
+	mock := &scoopDetailedMockRunner{}
+	mgr := NewScoopManager()
+	mgr.runner = mock
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"git", "badpkg", "curl"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+	if !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil || !results[2].Succeeded {
+		t.Errorf("unexpected detailed results: %+v", results)
+	}
+	if len(mock.calls) != 4 {
+		t.Errorf("expected 1 bulk + 3 individual calls, got %d: %v", len(mock.calls), mock.calls)
+	}
+}
+
+func TestScoopManager_OfflineMode(t *testing.T) {
+	mock := &scoopMockRunner{}
+	mgr := NewScoopManager()
+	mgr.runner = mock
+	mgr.SetOffline(true)
+
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("offline refresh failed: %v", err)
+	}
+	if len(mock.calls) != 0 {
+		t.Errorf("expected 0 calls during offline Refresh, got: %v", mock.calls)
+	}
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(mock.calls) != 1 || strings.Join(mock.calls[0], " ") != "status --local" {
+		t.Errorf("expected scoop status --local in offline mode, got: %v", mock.calls)
 	}
 }

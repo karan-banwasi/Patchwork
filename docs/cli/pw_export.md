@@ -19,6 +19,7 @@ pw export [flags]
       --json               Output exported profile in JSON format
   -m, --manager string     Export packages from a specific package manager
   -o, --output string      Write exported profile to a file instead of stdout
+      --timeout duration   Per-package-manager timeout (e.g. 30s, 2m)
 ```
 
 ### SEE ALSO

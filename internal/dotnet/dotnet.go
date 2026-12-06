@@ -206,9 +206,9 @@ func (d *DotnetManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(tools) {
-			return nil, nil, fmt.Errorf("failed to check any dotnet tools (0 of %d checked): %v", len(tools), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any dotnet tools (0 of %d checked): %w", len(tools), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d tools could not be checked; lookup error: %v", d.Name(), len(lookupErrs), len(tools), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d tools could not be checked; lookup error: %w", d.Name(), len(lookupErrs), len(tools), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

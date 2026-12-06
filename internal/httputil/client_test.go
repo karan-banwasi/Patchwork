@@ -20,7 +20,7 @@ func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func TestClient_Offline(t *testing.T) {
 	client := NewClient(WithOffline(true))
-	req, err := http.NewRequest(http.MethodGet, "http://example.com", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", nil)
 	if err != nil {
 		t.Fatalf("failed to create request: %v", err)
 	}
@@ -45,11 +45,15 @@ func TestClient_UserAgentInjection(t *testing.T) {
 	customUA := "CustomAgent/1.0"
 	client := NewClient(WithTransport(mockRT), WithUserAgent(customUA))
 
-	resp, err := client.Get("http://example.com/test")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/test", nil)
+	if err != nil {
+		t.Fatalf("failed to create request: %v", err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if capturedUA != customUA {
 		t.Errorf("expected User-Agent %q, got %q", customUA, capturedUA)
@@ -83,11 +87,15 @@ func TestClient_RetryOn429(t *testing.T) {
 		WithMaxDelay(10*time.Millisecond),
 	)
 
-	resp, err := client.Get("http://example.com/retry429")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/retry429", nil)
+	if err != nil {
+		t.Fatalf("failed to create request: %v", err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("expected success after retry, got: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("expected status 200, got %d", resp.StatusCode)
@@ -121,11 +129,15 @@ func TestClient_RetryOn500(t *testing.T) {
 		WithBaseDelay(1*time.Millisecond),
 	)
 
-	resp, err := client.Get("http://example.com/retry500")
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com/retry500", nil)
+	if err != nil {
+		t.Fatalf("failed to create request: %v", err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("expected status 200, got %d", resp.StatusCode)
@@ -152,11 +164,16 @@ func TestClient_NonIdempotentNotRetried(t *testing.T) {
 		WithBaseDelay(1*time.Millisecond),
 	)
 
-	resp, err := client.Post("http://example.com/post", "text/plain", nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com/post", nil)
+	if err != nil {
+		t.Fatalf("failed to create request: %v", err)
+	}
+	req.Header.Set("Content-Type", "text/plain")
+	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatalf("request failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if attempts != 1 {
 		t.Errorf("expected non-idempotent POST to only be attempted once, got %d", attempts)
@@ -194,7 +211,7 @@ func TestClient_PostWithGetBodyRetried(t *testing.T) {
 	)
 
 	payload := `{"query":"test"}`
-	req, err := http.NewRequest(http.MethodPost, "http://example.com/query", bytes.NewReader([]byte(payload)))
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com/query", bytes.NewReader([]byte(payload)))
 	if err != nil {
 		t.Fatalf("NewRequest failed: %v", err)
 	}
@@ -202,7 +219,7 @@ func TestClient_PostWithGetBodyRetried(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Do failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if attempts != 2 {
 		t.Errorf("expected 2 attempts for rewindable POST, got %d", attempts)
@@ -269,7 +286,7 @@ func TestRetryTransport_DoesNotMutateCallerRequestAndRewindsOnlyOnRetry(t *testi
 	}
 
 	origBody := io.NopCloser(strings.NewReader("hello"))
-	req, err := http.NewRequest(http.MethodPost, "http://example.com/submit", origBody)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com/submit", origBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +299,7 @@ func TestRetryTransport_DoesNotMutateCallerRequestAndRewindsOnlyOnRetry(t *testi
 	if err != nil {
 		t.Fatalf("RoundTrip failed: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if req.Header.Get("User-Agent") != "" {
 		t.Errorf("caller request User-Agent was mutated: %q", req.Header.Get("User-Agent"))
@@ -303,7 +320,7 @@ func TestClient_PatchworkOfflineEnvAndCalculateDelay(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
 	})))
 
-	req, _ := http.NewRequest(http.MethodGet, "http://example.com", nil)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://example.com", nil)
 	_, err := client.Do(req)
 	if !errors.Is(err, ErrOffline) {
 		t.Fatalf("expected ErrOffline when PATCHWORK_OFFLINE=true, got %v", err)

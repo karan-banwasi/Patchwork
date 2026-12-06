@@ -323,6 +323,7 @@ func (s *Scheduler) isRegisteredWindows(ctx context.Context) (bool, error) {
 			strings.Contains(combined, "does not exist") ||
 			strings.Contains(combined, "not found") ||
 			(stderr.Len() == 0 && strings.Contains(combined, "exit")) {
+			//nolint:nilerr // "task not found" exit from schtasks /Query means not registered
 			return false, nil
 		}
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
@@ -343,7 +344,7 @@ func (s *Scheduler) enableDarwin(ctx context.Context, bin string, interval time.
 		return err
 	}
 
-	if err := os.MkdirAll(filepath.Dir(plistPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(plistPath), 0750); err != nil {
 		return fmt.Errorf("failed to create LaunchAgents directory: %w", err)
 	}
 	if err := config.WriteAtomic(plistPath, []byte(plistContent), 0644); err != nil {
@@ -379,6 +380,7 @@ func (s *Scheduler) disableDarwin(ctx context.Context) error {
 func (s *Scheduler) isRegisteredDarwin(ctx context.Context) (bool, error) {
 	err := s.runner().Run(ctx, "launchctl", []string{"list", launchdLabel}, nil, &bytes.Buffer{}, &bytes.Buffer{})
 	if err != nil {
+		//nolint:nilerr // non-zero exit indicates launchd agent is not registered
 		return false, nil
 	}
 	return true, nil
@@ -410,7 +412,7 @@ func (s *Scheduler) enableLinuxSystemd(ctx context.Context, bin string, interval
 		return err
 	}
 
-	if err := os.MkdirAll(unitDir, 0755); err != nil {
+	if err := os.MkdirAll(unitDir, 0750); err != nil {
 		return fmt.Errorf("failed to create systemd user directory: %w", err)
 	}
 	if err := config.WriteAtomic(filepath.Join(unitDir, systemdServiceName), []byte(serviceContent), 0644); err != nil {
@@ -505,6 +507,7 @@ func (s *Scheduler) isRegisteredLinux(ctx context.Context) (bool, error) {
 	}
 	existing, err := s.readCrontab(ctx)
 	if err != nil {
+		//nolint:nilerr // missing/unreadable user crontab means no job is registered
 		return false, nil
 	}
 	for _, line := range strings.Split(existing, "\n") {

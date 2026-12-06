@@ -16,16 +16,20 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*SnapManager)(nil)
-	_ pm.Locator        = (*SnapManager)(nil)
-	_ pm.BulkUpgrader   = (*SnapManager)(nil)
-	_ pm.IOConfigurable = (*SnapManager)(nil)
+	_ pm.Manager              = (*SnapManager)(nil)
+	_ pm.Locator              = (*SnapManager)(nil)
+	_ pm.BulkUpgrader         = (*SnapManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*SnapManager)(nil)
+	_ pm.OfflineConfigurable  = (*SnapManager)(nil)
+	_ pm.NetworkDependent     = (*SnapManager)(nil)
+	_ pm.IOConfigurable       = (*SnapManager)(nil)
 )
 
 // SnapManager implements the pm.Manager interface for Canonical Snap packages on Linux.
 type SnapManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -45,6 +49,14 @@ func (s *SnapManager) Name() string {
 
 func (s *SnapManager) Aliases() []string {
 	return []string{"snapcraft", "snappy"}
+}
+
+func (s *SnapManager) SetOffline(offline bool) {
+	s.offline = offline
+}
+
+func (s *SnapManager) RequiresNetwork() bool {
+	return true
 }
 
 func (s *SnapManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -73,19 +85,8 @@ func (s *SnapManager) Path() (string, error) {
 }
 
 func (s *SnapManager) Version(ctx context.Context) (string, error) {
-	exe, err := s.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, s.runner, s.Path, "snap", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (s *SnapManager) IsAvailable(ctx context.Context) bool {
@@ -148,6 +149,11 @@ func (s *SnapManager) UpgradePackages(ctx context.Context, ids []string) error {
 	return nil
 }
 
+// UpgradePackagesDetailed upgrades multiple Snap packages and reports per-package outcomes.
+func (s *SnapManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, s.ValidateID, s.UpgradePackages, s.UpgradePackage)
+}
+
 type snapInstalledInfo struct {
 	version string
 	rev     string
@@ -177,6 +183,9 @@ func (s *SnapManager) queryInstalledSnaps(ctx context.Context, exe string, runne
 }
 
 func (s *SnapManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if s.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := s.Path()
 	if err != nil {
 		return nil, err

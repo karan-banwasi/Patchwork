@@ -17,16 +17,23 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*MasManager)(nil)
-	_ pm.Locator        = (*MasManager)(nil)
-	_ pm.BulkUpgrader   = (*MasManager)(nil)
-	_ pm.IOConfigurable = (*MasManager)(nil)
+	_ pm.Manager              = (*MasManager)(nil)
+	_ pm.Locator              = (*MasManager)(nil)
+	_ pm.BulkUpgrader         = (*MasManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*MasManager)(nil)
+	_ pm.OfflineConfigurable  = (*MasManager)(nil)
+	_ pm.NetworkDependent     = (*MasManager)(nil)
+	_ pm.IOConfigurable       = (*MasManager)(nil)
 )
 
 // MasManager implements the pm.Manager interface for Mac App Store (mas-cli) on macOS.
+//
+// Rollback note: Mac App Store (`mas`) does not implement pm.Rollbackable because
+// Apple's App Store distribution only serves the current release for each app ID.
 type MasManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -46,6 +53,14 @@ func (m *MasManager) Name() string {
 
 func (m *MasManager) Aliases() []string {
 	return []string{"macappstore", "appstore"}
+}
+
+func (m *MasManager) SetOffline(offline bool) {
+	m.offline = offline
+}
+
+func (m *MasManager) RequiresNetwork() bool {
+	return true
 }
 
 func (m *MasManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -74,19 +89,8 @@ func (m *MasManager) Path() (string, error) {
 }
 
 func (m *MasManager) Version(ctx context.Context) (string, error) {
-	exe, err := m.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, m.runner, m.Path, "mas", "version")
+	return pm.FirstLine(out), err
 }
 
 func (m *MasManager) IsAvailable(ctx context.Context) bool {
@@ -148,7 +152,15 @@ func (m *MasManager) UpgradePackages(ctx context.Context, ids []string) error {
 	return nil
 }
 
+// UpgradePackagesDetailed upgrades multiple Mac App Store apps and reports per-package outcomes.
+func (m *MasManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, m.ValidateID, m.UpgradePackages, m.UpgradePackage)
+}
+
 func (m *MasManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if m.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := m.Path()
 	if err != nil {
 		return nil, err

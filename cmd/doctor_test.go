@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -24,9 +25,9 @@ func TestDoctorCmd(t *testing.T) {
 		t.Fatalf("unexpected error on doctor: %v", err)
 	}
 	out := buf.String()
-	expectedManagers := []string{"Configuration:", "Package Managers:", "npm", "dotnet", "uv", "cargo"}
+	expectedManagers := []string{"Configuration:", "Package Managers:", "psresource", "npm", "dotnet", "uv", "cargo"}
 	if runtime.GOOS == "windows" {
-		expectedManagers = append(expectedManagers, "winget", "scoop", "choco", "psresource")
+		expectedManagers = append(expectedManagers, "winget", "scoop", "choco")
 	} else {
 		expectedManagers = append(expectedManagers, "brew")
 	}
@@ -34,6 +35,47 @@ func TestDoctorCmd(t *testing.T) {
 		if !strings.Contains(out, expected) {
 			t.Errorf("expected doctor output to contain %q, got:\n%s", expected, out)
 		}
+	}
+}
+
+func TestDoctorCmd_JSON(t *testing.T) {
+	tmpCfg := filepath.Join(t.TempDir(), "config.json")
+	t.Setenv("PATCHWORK_CONFIG", tmpCfg)
+
+	cfg := &config.Config{DisabledManagers: []string{"cargo"}}
+	if err := cfg.SaveTo(tmpCfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	buf := new(bytes.Buffer)
+	cmd := NewRootCmd()
+	cmd.SetOut(buf)
+	cmd.SetArgs([]string{"doctor", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("unexpected error on doctor --json: %v", err)
+	}
+
+	var parsed doctorJSONOutput
+	if err := json.Unmarshal(buf.Bytes(), &parsed); err != nil {
+		t.Fatalf("invalid doctor JSON: %v\n%s", err, buf.String())
+	}
+	if parsed.SchemaVersion != "1.0.0" {
+		t.Errorf("expected schema_version 1.0.0, got %q", parsed.SchemaVersion)
+	}
+	if parsed.OS != runtime.GOOS || parsed.Arch != runtime.GOARCH {
+		t.Errorf("unexpected os/arch: %s/%s", parsed.OS, parsed.Arch)
+	}
+	if len(parsed.Managers) == 0 {
+		t.Errorf("expected managers in doctor JSON output")
+	}
+	foundCargoDisabled := false
+	for _, m := range parsed.Managers {
+		if m.Name == "cargo" && m.Disabled && m.Status == "Disabled (config)" {
+			foundCargoDisabled = true
+		}
+	}
+	if !foundCargoDisabled {
+		t.Errorf("expected cargo to appear disabled in doctor JSON output: %+v", parsed.Managers)
 	}
 }
 
@@ -141,14 +183,25 @@ func TestDoctorCmd_WarnsOnDuplicatePWOnPath(t *testing.T) {
 func TestGetDefaultRegistry(t *testing.T) {
 	reg, _ := getDefaultRegistry()
 	names := reg.ManagerNames()
-	for _, expected := range []string{"npm", "dotnet", "uv", "cargo"} {
+	for _, expected := range []string{"psresource", "npm", "dotnet", "uv", "cargo"} {
 		if _, ok := reg.GetManager(expected); !ok {
 			t.Errorf("expected registry to contain %s, got: %v", expected, names)
 		}
 	}
 
+	foundPSResource := false
+	for _, mgr := range crossPlatformManagers() {
+		if mgr.Name() == "psresource" {
+			foundPSResource = true
+			break
+		}
+	}
+	if !foundPSResource {
+		t.Errorf("expected psresource to be registered in crossPlatformManagers()")
+	}
+
 	if runtime.GOOS == "windows" {
-		for _, expected := range []string{"winget", "scoop", "choco", "psresource"} {
+		for _, expected := range []string{"winget", "scoop", "choco"} {
 			if _, ok := reg.GetManager(expected); !ok {
 				t.Errorf("expected windows registry to contain %s, got: %v", expected, names)
 			}
@@ -160,7 +213,7 @@ func TestGetDefaultRegistry(t *testing.T) {
 		if _, ok := reg.GetManager("brew"); !ok {
 			t.Errorf("expected unix registry to contain brew, got: %v", names)
 		}
-		for _, excluded := range []string{"winget", "scoop", "choco", "psresource"} {
+		for _, excluded := range []string{"winget", "scoop", "choco"} {
 			if _, ok := reg.GetManager(excluded); ok {
 				t.Errorf("expected unix registry NOT to contain %s", excluded)
 			}

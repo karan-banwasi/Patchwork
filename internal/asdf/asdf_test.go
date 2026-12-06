@@ -231,3 +231,54 @@ golang          system          /home/user/.tool-versions
 		t.Errorf("expected offline warning and 0 updates, got updates=%v warnings=%v err=%v", updates, warnings, err)
 	}
 }
+
+func TestAsdfManager_Version(t *testing.T) {
+	mgr := NewAsdfManager()
+	mgr.exePath = "asdf"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) != 1 || args[0] != "version" {
+				t.Fatalf("unexpected args: %v", args)
+			}
+			_, _ = stdout.Write([]byte("v0.16.0\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "v0.16.0" {
+		t.Fatalf("expected v0.16.0, got %q, %v", ver, err)
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	ver, err = mgr.Version(context.Background())
+	if err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
+
+func TestAsdfManager_OfflineMode(t *testing.T) {
+	called := false
+	mgr := NewAsdfManager()
+	mgr.exePath = "asdf"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			called = true
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	if err := mgr.Refresh(context.Background()); err != nil || called {
+		t.Fatalf("expected offline Refresh to skip without error, got err=%v, called=%v", err, called)
+	}
+	updates, warnings, err := mgr.GetAvailableUpdatesWithWarnings(context.Background())
+	if err != nil || len(updates) != 0 || len(warnings) == 0 || called {
+		t.Fatalf("expected offline skip warning with 0 calls, got updates=%+v, warnings=%v, err=%v, called=%v", updates, warnings, err, called)
+	}
+}

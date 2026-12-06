@@ -17,17 +17,24 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*PacmanManager)(nil)
-	_ pm.Locator        = (*PacmanManager)(nil)
-	_ pm.Cleaner        = (*PacmanManager)(nil)
-	_ pm.BulkUpgrader   = (*PacmanManager)(nil)
-	_ pm.IOConfigurable = (*PacmanManager)(nil)
+	_ pm.Manager              = (*PacmanManager)(nil)
+	_ pm.Locator              = (*PacmanManager)(nil)
+	_ pm.Cleaner              = (*PacmanManager)(nil)
+	_ pm.BulkUpgrader         = (*PacmanManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*PacmanManager)(nil)
+	_ pm.OfflineConfigurable  = (*PacmanManager)(nil)
+	_ pm.IOConfigurable       = (*PacmanManager)(nil)
 )
 
 // PacmanManager implements the pm.Manager interface for Arch Linux pacman packages.
+//
+// Rollback note: `pacman` does not implement pm.Rollbackable because Arch Linux
+// is a rolling-release distribution where downgrading individual packages without
+// synchronized shared-library rollbacks risks partial-upgrade breakage.
 type PacmanManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -47,6 +54,10 @@ func (p *PacmanManager) Name() string {
 
 func (p *PacmanManager) Aliases() []string {
 	return []string{"arch"}
+}
+
+func (p *PacmanManager) SetOffline(offline bool) {
+	p.offline = offline
 }
 
 func (p *PacmanManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -75,19 +86,8 @@ func (p *PacmanManager) Path() (string, error) {
 }
 
 func (p *PacmanManager) Version(ctx context.Context) (string, error) {
-	exe, err := p.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, p.runner, p.Path, "pacman", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (p *PacmanManager) IsAvailable(ctx context.Context) bool {
@@ -115,6 +115,7 @@ func pacmanPath() (string, error) {
 func (p *PacmanManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := p.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := p.runner
@@ -166,29 +167,36 @@ func (p *PacmanManager) UpgradePackages(ctx context.Context, ids []string) error
 	return nil
 }
 
+// UpgradePackagesDetailed upgrades multiple pacman packages and reports per-package outcomes.
+func (p *PacmanManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, p.ValidateID, p.UpgradePackages, p.UpgradePackage)
+}
+
 func (p *PacmanManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
 	runner := p.runner
 	if runner == nil {
 		runner = pm.ExecRunner{}
 	}
 
-	// Try checkupdates first (preferred for Arch because it doesn't touch local db)
-	checkExe, err := exec.LookPath("checkupdates")
 	var stdout, stderr bytes.Buffer
 
-	if err == nil {
-		runErr := runner.Run(ctx, checkExe, nil, nil, &stdout, &stderr)
-		if runErr != nil {
-			// exit code 2 means up to date
-			if code, ok := pm.ExtractExitCode(runErr); !ok || code != 2 {
-				errMsg := strings.TrimSpace(stderr.String())
-				if errMsg != "" {
-					return nil, fmt.Errorf("checkupdates failed: %w (%s)", runErr, errMsg)
+	// Try checkupdates first when online (preferred for Arch because it doesn't touch local db).
+	// In offline mode, skip checkupdates (which syncs a temporary remote DB) and query local pacman -Qu.
+	if !p.offline {
+		if checkExe, err := exec.LookPath("checkupdates"); err == nil {
+			runErr := runner.Run(ctx, checkExe, nil, nil, &stdout, &stderr)
+			if runErr != nil {
+				// exit code 2 means up to date
+				if code, ok := pm.ExtractExitCode(runErr); !ok || code != 2 {
+					errMsg := strings.TrimSpace(stderr.String())
+					if errMsg != "" {
+						return nil, fmt.Errorf("checkupdates failed: %w (%s)", runErr, errMsg)
+					}
+					return nil, fmt.Errorf("checkupdates failed: %w", runErr)
 				}
-				return nil, fmt.Errorf("checkupdates failed: %w", runErr)
 			}
+			return parsePacmanCheckupdates(stdout.String())
 		}
-		return parsePacmanCheckupdates(stdout.String())
 	}
 
 	// Fallback to pacman -Qu

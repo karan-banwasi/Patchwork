@@ -229,3 +229,26 @@ func TestBun_ScopedPackagesGlobalNameTildeAndEmptyStore(t *testing.T) {
 		t.Errorf("expected empty updates with no error on missing package.json, got updates=%v warnings=%v err=%v", updates, warnings, err)
 	}
 }
+
+func TestBunManager_Version(t *testing.T) {
+	mgr := NewBunManager()
+	mgr.exePath = "bun"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("1.1.20\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "1.1.20" {
+		t.Fatalf("expected 1.1.20, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

@@ -18,19 +18,22 @@ import (
 )
 
 var (
-	_ pm.Manager         = (*DnfManager)(nil)
-	_ pm.Locator         = (*DnfManager)(nil)
-	_ pm.Cleaner         = (*DnfManager)(nil)
-	_ pm.Refresher       = (*DnfManager)(nil)
-	_ pm.BulkUpgrader    = (*DnfManager)(nil)
-	_ pm.IOConfigurable  = (*DnfManager)(nil)
-	_ pm.TimeoutProvider = (*DnfManager)(nil)
+	_ pm.Manager              = (*DnfManager)(nil)
+	_ pm.Locator              = (*DnfManager)(nil)
+	_ pm.Cleaner              = (*DnfManager)(nil)
+	_ pm.Refresher            = (*DnfManager)(nil)
+	_ pm.BulkUpgrader         = (*DnfManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*DnfManager)(nil)
+	_ pm.OfflineConfigurable  = (*DnfManager)(nil)
+	_ pm.IOConfigurable       = (*DnfManager)(nil)
+	_ pm.TimeoutProvider      = (*DnfManager)(nil)
 )
 
 // DnfManager implements the pm.Manager interface for Fedora/RHEL DNF packages.
 type DnfManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -50,6 +53,10 @@ func (d *DnfManager) Name() string {
 
 func (d *DnfManager) Aliases() []string {
 	return []string{"yum", "fedora", "rhel"}
+}
+
+func (d *DnfManager) SetOffline(offline bool) {
+	d.offline = offline
 }
 
 func (d *DnfManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -82,19 +89,8 @@ func (d *DnfManager) Path() (string, error) {
 }
 
 func (d *DnfManager) Version(ctx context.Context) (string, error) {
-	exe, err := d.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, d.runner, d.Path, "dnf", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (d *DnfManager) IsAvailable(ctx context.Context) bool {
@@ -120,6 +116,9 @@ func dnfPath() (string, error) {
 }
 
 func (d *DnfManager) Refresh(ctx context.Context) error {
+	if d.offline {
+		return nil
+	}
 	exe, err := d.Path()
 	if err != nil {
 		return err
@@ -142,6 +141,7 @@ func (d *DnfManager) Refresh(ctx context.Context) error {
 func (d *DnfManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := d.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := d.runner
@@ -187,12 +187,21 @@ func (d *DnfManager) UpgradePackages(ctx context.Context, ids []string) error {
 		stderr = io.Discard
 	}
 
-	args := append([]string{"upgrade", "-y"}, ids...)
+	args := []string{"upgrade", "-y"}
+	if d.offline {
+		args = append(args, "--cacheonly")
+	}
+	args = append(args, ids...)
 	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, d.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("dnf upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple DNF packages and reports per-package outcomes.
+func (d *DnfManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, d.ValidateID, d.UpgradePackages, d.UpgradePackage)
 }
 
 func parseInstalledRPMOutput(output string) map[string]string {
@@ -240,8 +249,12 @@ func (d *DnfManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 		runner = pm.ExecRunner{}
 	}
 
+	args := []string{"check-update", "--quiet"}
+	if d.offline {
+		args = append(args, "--cacheonly")
+	}
 	var stdout, stderr bytes.Buffer
-	err = runner.Run(ctx, exe, []string{"check-update", "--quiet"}, nil, &stdout, &stderr)
+	err = runner.Run(ctx, exe, args, nil, &stdout, &stderr)
 	// dnf check-update returns exit code 100 if updates are available, 0 if no updates
 	if err != nil {
 		if code, ok := pm.ExtractExitCode(err); !ok || code != 100 {

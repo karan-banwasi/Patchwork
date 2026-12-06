@@ -138,3 +138,45 @@ func TestParsePacmanCheckupdates_SkipsIgnoredPackages(t *testing.T) {
 		t.Fatalf("expected [ignored] linux package skipped and only curl returned, got: %+v", updates)
 	}
 }
+
+func TestPacmanManager_Version(t *testing.T) {
+	mgr := NewPacmanManager()
+	mgr.exePath = "/usr/bin/pacman"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte(" .--.                  Pacman v6.1.0 - libalpm v14.0.0\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || !strings.Contains(ver, "Pacman v6.1.0") {
+		t.Fatalf("unexpected pacman version: %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
+
+func TestPacmanManager_OfflineMode(t *testing.T) {
+	var ran [][]string
+	mgr := NewPacmanManager()
+	mgr.exePath = "/usr/bin/pacman"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(ran) != 1 || strings.Join(ran[0], " ") != "-Qu" {
+		t.Errorf("expected pacman -Qu in offline mode, got: %v", ran)
+	}
+}

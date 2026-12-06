@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -15,12 +14,13 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*RustupManager)(nil)
-	_ pm.Locator             = (*RustupManager)(nil)
-	_ pm.BulkUpgrader        = (*RustupManager)(nil)
-	_ pm.IOConfigurable      = (*RustupManager)(nil)
-	_ pm.OfflineConfigurable = (*RustupManager)(nil)
-	_ pm.NetworkDependent    = (*RustupManager)(nil)
+	_ pm.Manager              = (*RustupManager)(nil)
+	_ pm.Locator              = (*RustupManager)(nil)
+	_ pm.BulkUpgrader         = (*RustupManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*RustupManager)(nil)
+	_ pm.IOConfigurable       = (*RustupManager)(nil)
+	_ pm.OfflineConfigurable  = (*RustupManager)(nil)
+	_ pm.NetworkDependent     = (*RustupManager)(nil)
 )
 
 // RustupManager implements the pm.Manager interface for Rust toolchains managed by rustup.
@@ -41,20 +41,20 @@ func NewRustupManager() *RustupManager {
 	}
 }
 
-func (r *RustupManager) SetOffline(offline bool) {
-	r.offline = offline
-}
-
-func (r *RustupManager) RequiresNetwork() bool {
-	return true
-}
-
 func (r *RustupManager) Name() string {
 	return "rustup"
 }
 
 func (r *RustupManager) Aliases() []string {
 	return []string{"rust-toolchain"}
+}
+
+func (r *RustupManager) SetOffline(offline bool) {
+	r.offline = offline
+}
+
+func (r *RustupManager) RequiresNetwork() bool {
+	return true
 }
 
 func (r *RustupManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -86,19 +86,8 @@ func (r *RustupManager) Path() (string, error) {
 }
 
 func (r *RustupManager) Version(ctx context.Context) (string, error) {
-	exe, err := r.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, r.runner, r.Path, "rustup", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (r *RustupManager) IsAvailable(ctx context.Context) bool {
@@ -158,6 +147,11 @@ func (r *RustupManager) UpgradePackages(ctx context.Context, ids []string) error
 		}
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple rustup toolchains and reports per-package outcomes.
+func (r *RustupManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, r.ValidateID, r.UpgradePackages, r.UpgradePackage)
 }
 
 func (r *RustupManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {

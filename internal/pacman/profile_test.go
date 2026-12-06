@@ -1,6 +1,7 @@
 package pacman
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -59,6 +60,15 @@ func TestPacman_InstallPackage(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(capturedArgs, " "), "-S --noconfirm git") {
 		t.Errorf("unexpected args: %v", capturedArgs)
+	}
+
+	var errBuf bytes.Buffer
+	mgr.SetIO(nil, nil, &errBuf)
+	if err := mgr.InstallPackage(context.Background(), "git", "2.45.2-1"); err != nil {
+		t.Fatalf("InstallPackage with version failed: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "versioned install (2.45.2-1) is not supported") {
+		t.Errorf("expected stderr warning when version is non-empty, got: %q", errBuf.String())
 	}
 
 	if err := mgr.InstallPackage(context.Background(), "-bad", ""); err == nil {

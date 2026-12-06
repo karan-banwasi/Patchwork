@@ -18,19 +18,22 @@ import (
 )
 
 var (
-	_ pm.Manager         = (*AptManager)(nil)
-	_ pm.Locator         = (*AptManager)(nil)
-	_ pm.Cleaner         = (*AptManager)(nil)
-	_ pm.Refresher       = (*AptManager)(nil)
-	_ pm.BulkUpgrader    = (*AptManager)(nil)
-	_ pm.IOConfigurable  = (*AptManager)(nil)
-	_ pm.TimeoutProvider = (*AptManager)(nil)
+	_ pm.Manager              = (*AptManager)(nil)
+	_ pm.Locator              = (*AptManager)(nil)
+	_ pm.Cleaner              = (*AptManager)(nil)
+	_ pm.Refresher            = (*AptManager)(nil)
+	_ pm.BulkUpgrader         = (*AptManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*AptManager)(nil)
+	_ pm.OfflineConfigurable  = (*AptManager)(nil)
+	_ pm.IOConfigurable       = (*AptManager)(nil)
+	_ pm.TimeoutProvider      = (*AptManager)(nil)
 )
 
 // AptManager implements the pm.Manager interface for Debian/Ubuntu APT packages.
 type AptManager struct {
 	runner  pm.Runner
 	exePath string
+	offline bool
 	stdin   io.Reader
 	stdout  io.Writer
 	stderr  io.Writer
@@ -50,6 +53,10 @@ func (a *AptManager) Name() string {
 
 func (a *AptManager) Aliases() []string {
 	return []string{"apt-get", "debian", "ubuntu"}
+}
+
+func (a *AptManager) SetOffline(offline bool) {
+	a.offline = offline
 }
 
 func (a *AptManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -82,19 +89,8 @@ func (a *AptManager) Path() (string, error) {
 }
 
 func (a *AptManager) Version(ctx context.Context) (string, error) {
-	exe, err := a.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, a.runner, a.Path, "apt-get", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (a *AptManager) IsAvailable(ctx context.Context) bool {
@@ -120,6 +116,9 @@ func aptPath() (string, error) {
 }
 
 func (a *AptManager) Refresh(ctx context.Context) error {
+	if a.offline {
+		return nil
+	}
 	exe, err := a.Path()
 	if err != nil {
 		return err
@@ -142,6 +141,7 @@ func (a *AptManager) Refresh(ctx context.Context) error {
 func (a *AptManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := a.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := a.runner
@@ -193,6 +193,11 @@ func (a *AptManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("apt upgrade failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple APT packages and reports per-package outcomes.
+func (a *AptManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, a.ValidateID, a.UpgradePackages, a.UpgradePackage)
 }
 
 func resolveAptListExe(exe string, runner pm.Runner) (string, error) {

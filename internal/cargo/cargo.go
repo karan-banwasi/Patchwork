@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,12 +20,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*CargoManager)(nil)
-	_ pm.Locator             = (*CargoManager)(nil)
-	_ pm.WarningFetcher      = (*CargoManager)(nil)
-	_ pm.OfflineConfigurable = (*CargoManager)(nil)
-	_ pm.NetworkDependent    = (*CargoManager)(nil)
-	_ pm.IOConfigurable      = (*CargoManager)(nil)
+	_ pm.Manager              = (*CargoManager)(nil)
+	_ pm.Locator              = (*CargoManager)(nil)
+	_ pm.BulkUpgrader         = (*CargoManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*CargoManager)(nil)
+	_ pm.WarningFetcher       = (*CargoManager)(nil)
+	_ pm.OfflineConfigurable  = (*CargoManager)(nil)
+	_ pm.NetworkDependent     = (*CargoManager)(nil)
+	_ pm.IOConfigurable       = (*CargoManager)(nil)
 )
 
 // CargoManager implements the pm.Manager interface for Rust global binaries installed via `cargo install`.
@@ -92,15 +93,8 @@ func (c *CargoManager) Path() (string, error) {
 }
 
 func (c *CargoManager) Version(ctx context.Context) (string, error) {
-	exe, err := cargoPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimPrefix(strings.TrimSpace(string(out)), "cargo "), nil
+	out, err := pm.RunVersion(ctx, c.runner, c.Path, "cargo", "--version")
+	return strings.TrimPrefix(out, "cargo "), err
 }
 
 func (c *CargoManager) IsAvailable(ctx context.Context) bool {
@@ -259,9 +253,9 @@ func (c *CargoManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]p
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(crates) {
-			return nil, nil, fmt.Errorf("failed to check any crates (0 of %d checked): %v", len(crates), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any crates (0 of %d checked): %w", len(crates), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d crates could not be checked; network error: %v", c.Name(), len(lookupErrs), len(crates), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d crates could not be checked; network error: %w", c.Name(), len(lookupErrs), len(crates), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 
@@ -274,10 +268,20 @@ func (c *CargoManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpd
 }
 
 func (c *CargoManager) UpgradePackage(ctx context.Context, id string) error {
-	if err := c.ValidateID(id); err != nil {
-		return err
+	return c.UpgradePackages(ctx, []string{id})
+}
+
+// UpgradePackages upgrades one or more Rust crates via `cargo install`.
+func (c *CargoManager) UpgradePackages(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
+		return nil
 	}
-	exe, err := cargoPath()
+	for _, id := range ids {
+		if err := c.ValidateID(id); err != nil {
+			return err
+		}
+	}
+	exe, err := c.resolveExe()
 	if err != nil {
 		return err
 	}
@@ -293,8 +297,18 @@ func (c *CargoManager) UpgradePackage(ctx context.Context, id string) error {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	if err := runner.Run(ctx, exe, []string{"install", id}, c.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("cargo install failed for %s: %w", id, err)
+	args := []string{"install"}
+	if c.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, ids...)
+	if err := runner.Run(ctx, exe, args, c.stdin, stdout, stderr); err != nil {
+		return fmt.Errorf("cargo install failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple Cargo crates and reports per-package outcomes.
+func (c *CargoManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, c.ValidateID, c.UpgradePackages, c.UpgradePackage)
 }

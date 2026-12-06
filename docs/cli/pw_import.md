@@ -13,13 +13,16 @@ pw import [file] [flags]
 ### Options
 
 ```
-      --accept-agreements   Automatically accept winget source and package license agreements (default true)
-      --dry-run             Preview packages and pins that would be imported without modifying the system
-  -h, --help                help for import
-      --json                Output import results as JSON
-  -m, --manager string      Import packages only for a specific package manager
-      --skip-existing       Skip packages that are already installed (default true)
-      --trust-repository    Pass -TrustRepository when installing PowerShell PSResource modules
+      --accept-agreements         Automatically accept winget source and package license agreements (default true)
+      --dry-run                   Preview packages and pins that would be imported without modifying the system
+      --exclude-manager strings   Exclude packages from specific package manager(s) during import
+  -h, --help                      help for import
+      --json                      Output import results as JSON
+  -m, --manager strings           Import packages only for specific package manager(s)
+      --map-manager strings       Remap package manager names during import (e.g. brew=winget)
+      --skip-existing             Skip packages that are already installed (default true)
+      --skip-unavailable          Skip packages whose manager is unavailable or unsupported on this platform instead of failing
+      --trust-repository          Pass -TrustRepository when installing PowerShell PSResource modules
 ```
 
 ### SEE ALSO

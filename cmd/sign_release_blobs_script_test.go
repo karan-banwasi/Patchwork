@@ -16,7 +16,7 @@ func runSignReleaseBlobsScript(t *testing.T, bashPath string, extraEnv map[strin
 	}
 	scriptPath := filepath.ToSlash(filepath.Join(repoRoot, "scripts", "sign-release-blobs.sh"))
 	cmdArgs := append([]string{scriptPath}, args...)
-	c := exec.Command(bashPath, cmdArgs...)
+	c := exec.CommandContext(t.Context(), bashPath, cmdArgs...)
 
 	baseEnv := make([]string, 0, len(os.Environ())+len(extraEnv))
 	for _, entry := range os.Environ() {

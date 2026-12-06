@@ -602,3 +602,40 @@ func TestConfig_MatchPin_ExpiredFollowedByActive(t *testing.T) {
 		t.Errorf("expected expired global pin with violated=false for scoop, got pin=%+v violated=%v", pin2, violated2)
 	}
 }
+
+func TestConfig_Unset(t *testing.T) {
+	cfg := &Config{}
+	for _, kv := range [][2]string{
+		{"defaults.timeout", "30s"},
+		{"defaults.accept_agreements", "false"},
+		{"defaults.trust_repository", "true"},
+		{"defaults.no_refresh", "true"},
+		{"defaults.level", "minor"},
+		{"defaults.exclude", "foo,bar"},
+		{"defaults.channel", "prerelease"},
+		{"accept_agreements", "false"},
+		{"disabled_managers", "cargo"},
+		{"pinned_packages", "git"},
+	} {
+		if err := cfg.Set(kv[0], kv[1]); err != nil {
+			t.Fatalf("Set(%q, %q) failed: %v", kv[0], kv[1], err)
+		}
+	}
+
+	for _, key := range SupportedKeys {
+		if err := cfg.Unset(key); err != nil {
+			t.Fatalf("Unset(%q) failed: %v", key, err)
+		}
+	}
+
+	if cfg.Defaults.Timeout != "" || cfg.Defaults.AcceptAgreements != nil || cfg.Defaults.TrustRepository != nil ||
+		cfg.Defaults.NoRefresh != nil || cfg.Defaults.Level != "" || len(cfg.Defaults.Exclude) != 0 ||
+		cfg.Defaults.Channel != "" || cfg.AcceptAgreements != nil || len(cfg.DisabledManagers) != 0 ||
+		len(cfg.Pins) != 0 || len(cfg.PinnedPackages) != 0 {
+		t.Errorf("expected all fields unset, got: %+v", cfg)
+	}
+
+	if err := cfg.Unset("unknown_key"); err == nil {
+		t.Errorf("expected error for unknown key")
+	}
+}

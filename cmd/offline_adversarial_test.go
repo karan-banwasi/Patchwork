@@ -234,3 +234,11 @@ func TestAdversarialOfflineMode(t *testing.T) {
 		}
 	})
 }
+
+func TestDefaultManagers_AllImplementOfflineConfigurable(t *testing.T) {
+	for _, mgr := range defaultManagers() {
+		if _, ok := mgr.(pm.OfflineConfigurable); !ok {
+			t.Errorf("expected default manager %q to implement pm.OfflineConfigurable", mgr.Name())
+		}
+	}
+}

@@ -157,3 +157,58 @@ func TestZypperManager_NonInteractiveNoRefreshAndExitCode106(t *testing.T) {
 		t.Errorf("expected --non-interactive and --no-refresh flags, got %v", seenArgs)
 	}
 }
+
+func TestZypperManager_Version(t *testing.T) {
+	mgr := NewZypperManager()
+	mgr.exePath = "/usr/bin/zypper"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("zypper 1.14.74\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "zypper 1.14.74" {
+		t.Fatalf("expected zypper 1.14.74, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
+
+func TestZypperManager_OfflineMode(t *testing.T) {
+	var ran [][]string
+	mgr := NewZypperManager()
+	mgr.exePath = "/usr/bin/zypper"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("offline refresh failed: %v", err)
+	}
+	if len(ran) != 0 {
+		t.Errorf("expected 0 runner calls during offline Refresh, got: %v", ran)
+	}
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(ran) != 1 || !strings.Contains(strings.Join(ran[0], " "), "--no-refresh") {
+		t.Errorf("expected --no-refresh in offline list-updates, got: %v", ran)
+	}
+	ran = nil
+	if err := mgr.UpgradePackages(context.Background(), []string{"curl"}); err != nil {
+		t.Fatalf("offline UpgradePackages failed: %v", err)
+	}
+	if len(ran) != 1 || !strings.Contains(strings.Join(ran[0], " "), "--no-refresh") {
+		t.Errorf("expected --no-refresh in offline update, got: %v", ran)
+	}
+}

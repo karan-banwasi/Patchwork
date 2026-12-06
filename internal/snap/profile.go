@@ -93,6 +93,10 @@ func (s *SnapManager) InstallPackage(ctx context.Context, id, version string) er
 		stderr = io.Discard
 	}
 
+	if version != "" {
+		fmt.Fprintf(stderr, "Warning: [snap] versioned install (%s) is not supported; installing latest version of %s\n", version, id)
+	}
+
 	runExe, runArgs := pm.WrapSudo(exe, []string{"install", id})
 	if err := runner.Run(ctx, runExe, runArgs, s.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("snap install failed for %s: %w", id, err)

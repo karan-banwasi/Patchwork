@@ -30,6 +30,7 @@ func TestCheckCmd_UnknownManager(t *testing.T) {
 func TestCheckCmd_ValidManagerAliases(t *testing.T) {
 	currentReg, _ := getDefaultRegistry()
 	crossPlatformAliases := []string{
+		"psresource", "powershell", "psresourceget",
 		"npm", "pnpm", "pnpm-global", "bun", "bun-global",
 		"dotnet", "dotnet-tool", "uv", "uv-tool", "pipx", "pipx-app",
 		"cargo", "rust", "rustup", "rust-toolchain", "gem", "rubygems", "ruby",
@@ -47,7 +48,7 @@ func TestCheckCmd_ValidManagerAliases(t *testing.T) {
 
 	switch runtime.GOOS {
 	case "windows":
-		for _, name := range []string{"Winget", "WINGET", "scoop", "SCOOP", "choco", "CHOCO", "chocolatey", "Chocolatey", "psresource", "powershell", "psresourceget"} {
+		for _, name := range []string{"Winget", "WINGET", "scoop", "SCOOP", "choco", "CHOCO", "chocolatey", "Chocolatey"} {
 			mgr, exists := currentReg.GetManager(name)
 			if !exists {
 				t.Errorf("expected windows manager %q to be recognized", name)

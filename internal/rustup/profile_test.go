@@ -68,6 +68,20 @@ func TestRustup_InstallPackage(t *testing.T) {
 		t.Errorf("unexpected args: %v", mock.ranArgs)
 	}
 
+	if err := mgr.InstallPackage(context.Background(), "stable-x86_64-unknown-linux-gnu", "1.78.0"); err != nil {
+		t.Fatalf("InstallPackage with version+triple failed: %v", err)
+	}
+	if strings.Join(mock.ranArgs, " ") != "toolchain install 1.78.0-x86_64-unknown-linux-gnu" {
+		t.Errorf("expected versioned toolchain with host triple, got: %v", mock.ranArgs)
+	}
+
+	if err := mgr.InstallPackage(context.Background(), "stable", "1.79.0"); err != nil {
+		t.Fatalf("InstallPackage with version failed: %v", err)
+	}
+	if strings.Join(mock.ranArgs, " ") != "toolchain install 1.79.0" {
+		t.Errorf("expected versioned toolchain, got: %v", mock.ranArgs)
+	}
+
 	if err := mgr.InstallPackage(context.Background(), "-bad", ""); err == nil {
 		t.Error("expected error for invalid ID")
 	}

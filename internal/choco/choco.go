@@ -15,17 +15,21 @@ import (
 )
 
 var (
-	_ pm.Manager        = (*ChocoManager)(nil)
-	_ pm.Locator        = (*ChocoManager)(nil)
-	_ pm.IOConfigurable = (*ChocoManager)(nil)
+	_ pm.Manager             = (*ChocoManager)(nil)
+	_ pm.Locator             = (*ChocoManager)(nil)
+	_ pm.Deferrer            = (*ChocoManager)(nil)
+	_ pm.OfflineConfigurable = (*ChocoManager)(nil)
+	_ pm.NetworkDependent    = (*ChocoManager)(nil)
+	_ pm.IOConfigurable      = (*ChocoManager)(nil)
 )
 
 // ChocoManager implements the pm.Manager interface for Chocolatey package manager.
 type ChocoManager struct {
-	runner pm.Runner
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	runner  pm.Runner
+	offline bool
+	stdin   io.Reader
+	stdout  io.Writer
+	stderr  io.Writer
 }
 
 // NewChocoManager creates a new instance of ChocoManager.
@@ -43,6 +47,14 @@ func (c *ChocoManager) Name() string {
 
 func (c *ChocoManager) Aliases() []string {
 	return []string{"chocolatey"}
+}
+
+func (c *ChocoManager) SetOffline(offline bool) {
+	c.offline = offline
+}
+
+func (c *ChocoManager) RequiresNetwork() bool {
+	return true
 }
 
 func (c *ChocoManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -63,6 +75,16 @@ func (c *ChocoManager) ValidateID(id string) error {
 	return pm.ValidateChocoID(id)
 }
 
+// ShouldDefer reports whether upgrading id may close or restart the host shell or terminal.
+func (c *ChocoManager) ShouldDefer(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "powershell-core", "powershell", "pwsh", "microsoft-windows-terminal":
+		return true
+	default:
+		return false
+	}
+}
+
 // Path resolves the path to the Chocolatey executable.
 func (c *ChocoManager) Path() (string, error) {
 	return chocoPath()
@@ -70,15 +92,7 @@ func (c *ChocoManager) Path() (string, error) {
 
 // Version returns the installed Chocolatey version string.
 func (c *ChocoManager) Version(ctx context.Context) (string, error) {
-	exe, err := chocoPath()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	return strings.TrimSpace(string(out)), nil
+	return pm.RunVersion(ctx, c.runner, c.Path, "choco", "--version")
 }
 
 func (c *ChocoManager) IsAvailable(ctx context.Context) bool {
@@ -94,6 +108,7 @@ func chocoPath() (string, error) {
 	programData := os.Getenv("ProgramData")
 	if programData != "" {
 		chocoExe := filepath.Join(programData, "chocolatey", "bin", "choco.exe")
+		//nolint:gosec // G703: standard %ProgramData%\chocolatey binary lookup
 		if _, err := os.Stat(chocoExe); err == nil {
 			return chocoExe, nil
 		}
@@ -109,6 +124,9 @@ func chocoPath() (string, error) {
 
 // GetAvailableUpdates runs `choco outdated --limit-output` to fetch available updates.
 func (c *ChocoManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	if c.offline {
+		return []pm.PackageUpdate{}, nil
+	}
 	exe, err := c.resolveExe()
 	if err != nil {
 		return nil, err

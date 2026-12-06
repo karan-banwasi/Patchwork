@@ -349,3 +349,76 @@ func TestParseBrewOutdatedJSON_FormulaCaskNameCollision(t *testing.T) {
 		t.Errorf("expected formula id=emacs and cask id=homebrew/cask/emacs, got %+v", updates)
 	}
 }
+
+func TestBrewManager_Version(t *testing.T) {
+	mgr := NewBrewManager()
+	mgr.exePath = "brew"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("Homebrew 4.3.10\nHomebrew/homebrew-core (git revision)\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "Homebrew 4.3.10" {
+		t.Fatalf("expected Homebrew 4.3.10, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
+
+func TestBrewManager_OfflineMode(t *testing.T) {
+	var ran [][]string
+	mgr := NewBrewManager()
+	mgr.exePath = "brew"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			_, _ = stdout.Write([]byte("{}"))
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("offline refresh failed: %v", err)
+	}
+	if len(ran) != 0 {
+		t.Errorf("expected 0 calls during offline Refresh, got: %v", ran)
+	}
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(ran) != 1 || strings.Join(ran[0], " ") != "outdated --json=v2" {
+		t.Errorf("expected local brew outdated --json=v2, got: %v", ran)
+	}
+}
+
+func TestBrewManager_UpgradePackagesDetailed_PartialFailure(t *testing.T) {
+	mgr := NewBrewManager()
+	mgr.exePath = "brew"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) > 2 {
+				return errors.New("bulk failed")
+			}
+			if len(args) == 2 && args[1] == "bad-formula" {
+				return errors.New("formula failed")
+			}
+			return nil
+		},
+	}
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"wget", "bad-formula"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+}

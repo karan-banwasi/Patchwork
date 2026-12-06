@@ -225,3 +225,26 @@ func TestVSCode_SkipsMarketplacePrereleaseAndSupportsOpenVSX(t *testing.T) {
 		t.Errorf("expected golang.go update to 0.42.0, got %+v", updates)
 	}
 }
+
+func TestVSCodeManager_Version(t *testing.T) {
+	mgr := NewVSCodeManager()
+	mgr.exePath = "code"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("1.92.2\nfee1edb8d6d72a0ddff41e5f71a671c23ed924b9\nx64\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "1.92.2" {
+		t.Fatalf("expected 1.92.2, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}

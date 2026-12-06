@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strings"
 
@@ -15,13 +14,14 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*PnpmManager)(nil)
-	_ pm.Locator             = (*PnpmManager)(nil)
-	_ pm.Cleaner             = (*PnpmManager)(nil)
-	_ pm.BulkUpgrader        = (*PnpmManager)(nil)
-	_ pm.IOConfigurable      = (*PnpmManager)(nil)
-	_ pm.OfflineConfigurable = (*PnpmManager)(nil)
-	_ pm.NetworkDependent    = (*PnpmManager)(nil)
+	_ pm.Manager              = (*PnpmManager)(nil)
+	_ pm.Locator              = (*PnpmManager)(nil)
+	_ pm.Cleaner              = (*PnpmManager)(nil)
+	_ pm.BulkUpgrader         = (*PnpmManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*PnpmManager)(nil)
+	_ pm.IOConfigurable       = (*PnpmManager)(nil)
+	_ pm.OfflineConfigurable  = (*PnpmManager)(nil)
+	_ pm.NetworkDependent     = (*PnpmManager)(nil)
 )
 
 // PnpmManager implements the pm.Manager interface for pnpm global packages.
@@ -42,20 +42,20 @@ func NewPnpmManager() *PnpmManager {
 	}
 }
 
-func (p *PnpmManager) SetOffline(offline bool) {
-	p.offline = offline
-}
-
-func (p *PnpmManager) RequiresNetwork() bool {
-	return true
-}
-
 func (p *PnpmManager) Name() string {
 	return "pnpm"
 }
 
 func (p *PnpmManager) Aliases() []string {
 	return []string{"pnpm-global"}
+}
+
+func (p *PnpmManager) SetOffline(offline bool) {
+	p.offline = offline
+}
+
+func (p *PnpmManager) RequiresNetwork() bool {
+	return true
 }
 
 func (p *PnpmManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
@@ -87,19 +87,8 @@ func (p *PnpmManager) Path() (string, error) {
 }
 
 func (p *PnpmManager) Version(ctx context.Context) (string, error) {
-	exe, err := p.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, p.runner, p.Path, "pnpm", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (p *PnpmManager) IsAvailable(ctx context.Context) bool {
@@ -110,6 +99,7 @@ func (p *PnpmManager) IsAvailable(ctx context.Context) bool {
 func (p *PnpmManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := p.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := p.runner
@@ -150,11 +140,20 @@ func (p *PnpmManager) UpgradePackages(ctx context.Context, ids []string) error {
 		stderr = io.Discard
 	}
 
-	args := append([]string{"update", "-g", "--latest"}, ids...)
+	args := []string{"update", "-g", "--latest"}
+	if p.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, ids...)
 	if err := runner.Run(ctx, exe, args, p.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("pnpm update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple global pnpm packages and reports per-package outcomes.
+func (p *PnpmManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, p.ValidateID, p.UpgradePackages, p.UpgradePackage)
 }
 
 func isPnpmNoPkgManifest(errMsg string) bool {

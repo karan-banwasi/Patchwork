@@ -717,6 +717,40 @@ func (c *Config) Get(key string) (any, error) {
 	}
 }
 
+// Unset clears a configuration key back to its default/unset state.
+func (c *Config) Unset(key string) error {
+	if c == nil {
+		return errors.New("config is nil")
+	}
+	k := normalizeConfigKey(key)
+	switch k {
+	case "defaults.timeout":
+		c.Defaults.Timeout = ""
+	case "defaults.accept_agreements":
+		c.Defaults.AcceptAgreements = nil
+	case "defaults.trust_repository":
+		c.Defaults.TrustRepository = nil
+	case "defaults.no_refresh":
+		c.Defaults.NoRefresh = nil
+	case "defaults.level":
+		c.Defaults.Level = ""
+	case "defaults.exclude":
+		c.Defaults.Exclude = nil
+	case "defaults.channel":
+		c.Defaults.Channel = ""
+	case "accept_agreements":
+		c.AcceptAgreements = nil
+	case "disabled_managers":
+		c.DisabledManagers = nil
+	case "pins", "pinned_packages":
+		c.Pins = nil
+		c.PinnedPackages = nil
+	default:
+		return fmt.Errorf("unknown configuration key %q (supported: %s)", key, strings.Join(SupportedKeys, ", "))
+	}
+	return nil
+}
+
 func parseBoolVal(val any) (bool, error) {
 	switch v := val.(type) {
 	case bool:

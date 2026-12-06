@@ -40,7 +40,7 @@
         },
         "info": {
           "0409": {
-            "Comments": "CLI utility to check and manage package updates across Winget, Scoop, and Chocolatey",
+            "Comments": "Cross-platform CLI utility to check and manage package updates across 24 package managers",
             "CompanyName": "Karan Banwasi",
             "FileDescription": "Patchwork CLI Package Update Manager",
             "FileVersion": "1.0.0.0",

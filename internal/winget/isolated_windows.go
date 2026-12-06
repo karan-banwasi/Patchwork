@@ -49,6 +49,7 @@ func runIsolatedUpgrade(ctx context.Context, exe string, id string, args []strin
 		sysRoot = `C:\Windows`
 	}
 	cmdExe := filepath.Join(sysRoot, "System32", "cmd.exe")
+	//nolint:gosec // G703: %SystemRoot%\System32\cmd.exe lookup for conhost.exe invocation
 	if _, err := os.Stat(cmdExe); err != nil {
 		if lookedUp, lookErr := exec.LookPath("cmd.exe"); lookErr == nil {
 			cmdExe = lookedUp
@@ -57,6 +58,7 @@ func runIsolatedUpgrade(ctx context.Context, exe string, id string, args []strin
 		}
 	}
 
+	//nolint:gosec // G702: cmdExe resolved from COMSPEC/Windows system32 to launch winget under conhost.exe
 	cmd := exec.CommandContext(ctx, cmdExe)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: windows.CREATE_NEW_CONSOLE | windows.CREATE_NEW_PROCESS_GROUP,

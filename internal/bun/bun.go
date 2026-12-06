@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,14 +20,15 @@ import (
 )
 
 var (
-	_ pm.Manager             = (*BunManager)(nil)
-	_ pm.Locator             = (*BunManager)(nil)
-	_ pm.Cleaner             = (*BunManager)(nil)
-	_ pm.BulkUpgrader        = (*BunManager)(nil)
-	_ pm.WarningFetcher      = (*BunManager)(nil)
-	_ pm.OfflineConfigurable = (*BunManager)(nil)
-	_ pm.NetworkDependent    = (*BunManager)(nil)
-	_ pm.IOConfigurable      = (*BunManager)(nil)
+	_ pm.Manager              = (*BunManager)(nil)
+	_ pm.Locator              = (*BunManager)(nil)
+	_ pm.Cleaner              = (*BunManager)(nil)
+	_ pm.BulkUpgrader         = (*BunManager)(nil)
+	_ pm.DetailedBulkUpgrader = (*BunManager)(nil)
+	_ pm.WarningFetcher       = (*BunManager)(nil)
+	_ pm.OfflineConfigurable  = (*BunManager)(nil)
+	_ pm.NetworkDependent     = (*BunManager)(nil)
+	_ pm.IOConfigurable       = (*BunManager)(nil)
 )
 
 // BunManager implements the pm.Manager interface for bun global packages.
@@ -101,19 +101,8 @@ func (b *BunManager) Path() (string, error) {
 }
 
 func (b *BunManager) Version(ctx context.Context) (string, error) {
-	exe, err := b.Path()
-	if err != nil {
-		return "", err
-	}
-	out, err := exec.CommandContext(ctx, exe, "--version").Output()
-	if err != nil {
-		return "unknown", err
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[0]), nil
-	}
-	return "unknown", nil
+	out, err := pm.RunVersion(ctx, b.runner, b.Path, "bun", "--version")
+	return pm.FirstLine(out), err
 }
 
 func (b *BunManager) IsAvailable(ctx context.Context) bool {
@@ -124,6 +113,7 @@ func (b *BunManager) IsAvailable(ctx context.Context) bool {
 func (b *BunManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := b.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := b.runner
@@ -174,6 +164,11 @@ func (b *BunManager) UpgradePackages(ctx context.Context, ids []string) error {
 		return fmt.Errorf("bun add -g failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil
+}
+
+// UpgradePackagesDetailed upgrades multiple global bun packages and reports per-package outcomes.
+func (b *BunManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
+	return pm.RunDetailedBulk(ctx, ids, b.ValidateID, b.UpgradePackages, b.UpgradePackage)
 }
 
 var bunLineRegex = regexp.MustCompile(`(?:[├└]──\s+|^\s*)([a-zA-Z0-9@_./~\-]+)@([0-9][^\s]*)`)
@@ -348,9 +343,9 @@ func (b *BunManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(installed) {
-			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %v", len(installed), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %w", len(installed), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %v", b.Name(), len(lookupErrs), len(installed), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %w", b.Name(), len(lookupErrs), len(installed), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

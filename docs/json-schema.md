@@ -252,3 +252,33 @@ Emitted by `pw self-update --json` (with `--check` or full update):
 | `channel` | string | Resolved release channel (`"stable"` or `"prerelease"`). |
 | `release_url` | string | GitHub release HTML URL. |
 | `updated` | boolean (optional) | Present on non-`--check` runs indicating whether the binary was updated. |
+
+---
+
+## 10. Doctor Diagnostics Schema (`pw doctor --json`)
+
+Emitted by `pw doctor --json`:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `schema_version` | string | `"1.0.0"` |
+| `version` | string | Current `pw` version. |
+| `os` | string | Operating system (`runtime.GOOS`). |
+| `arch` | string | Architecture (`runtime.GOARCH`). |
+| `go_version` | string | Go toolchain version used to build `pw`. |
+| `config` | object | Configuration metadata (`config_file`, `update_cache`, `pinned_packages`, `path_binaries`, `warnings`). |
+| `managers` | array of objects | Detected package manager statuses (`name`, `status`, `available`, `disabled`, `version`, `executable`). |
+
+---
+
+## 11. Version Schema (`pw version --json`)
+
+Emitted by `pw version --json`:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `schema_version` | string | `"1.0.0"` |
+| `version` | string | Current `pw` version. |
+| `os` | string | Operating system (`runtime.GOOS`). |
+| `arch` | string | Architecture (`runtime.GOARCH`). |
+| `go_version` | string | Go toolchain version used to build `pw`. |

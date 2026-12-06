@@ -23,6 +23,7 @@ func newConfigCmd() *cobra.Command {
 	cmd.AddCommand(
 		newConfigGetCmd(),
 		newConfigSetCmd(),
+		newConfigUnsetCmd(),
 		newConfigListCmd(),
 		newConfigEditCmd(),
 	)
@@ -95,6 +96,30 @@ func newConfigSetCmd() *cobra.Command {
 	}
 }
 
+func newConfigUnsetCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:       "unset <key>",
+		Short:     "Unset a configuration key back to its default",
+		Long:      fmt.Sprintf(`Remove a configured setting so it reverts to its built-in default. Supported keys: %s.`, strings.Join(config.SupportedKeys, ", ")),
+		Args:      cobra.ExactArgs(1),
+		ValidArgs: config.SupportedKeys,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.Load()
+			if err != nil {
+				return fmt.Errorf("failed to load config: %w", err)
+			}
+			if err := cfg.Unset(args[0]); err != nil {
+				return err
+			}
+			if err := cfg.Save(); err != nil {
+				return fmt.Errorf("failed to save config: %w", err)
+			}
+			cmd.Printf("Unset %s\n", args[0])
+			return nil
+		},
+	}
+}
+
 func newConfigListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:     "list",
@@ -160,6 +185,7 @@ func newConfigEditCmd() *cobra.Command {
 			}
 
 			cmdArgs := append(editorArgs[1:], path)
+			//nolint:gosec // G204,G702: user-configured $EDITOR/$VISUAL intentionally launched on user config path
 			editorCmd := exec.CommandContext(cmd.Context(), editorArgs[0], cmdArgs...)
 			editorCmd.Stdin = cmd.InOrStdin()
 			editorCmd.Stdout = cmd.OutOrStdout()

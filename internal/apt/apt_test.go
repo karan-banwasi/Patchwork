@@ -159,3 +159,89 @@ func TestAptManager_LocalizedOutputAndHeldPackageFiltering(t *testing.T) {
 		t.Fatalf("expected only curl after filtering held package, got: %+v", updates)
 	}
 }
+
+func TestAptManager_Version(t *testing.T) {
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt-get"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			if len(args) != 1 || args[0] != "--version" {
+				t.Fatalf("unexpected args: %v", args)
+			}
+			_, _ = stdout.Write([]byte("apt 2.7.14 (amd64)\nSupported modules:\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ver != "apt 2.7.14 (amd64)" {
+		t.Errorf("expected first line version, got %q", ver)
+	}
+
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return context.DeadlineExceeded
+		},
+	}
+	ver, err = mgr.Version(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) || ver != "unknown" {
+		t.Errorf("expected unknown + DeadlineExceeded, got %q, %v", ver, err)
+	}
+}
+
+func TestAptManager_OfflineMode(t *testing.T) {
+	var ranArgs [][]string
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt-get"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ranArgs = append(ranArgs, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if err := mgr.Refresh(context.Background()); err != nil {
+		t.Fatalf("offline refresh failed: %v", err)
+	}
+	if len(ranArgs) != 0 {
+		t.Errorf("expected 0 runner calls during offline Refresh, got: %v", ranArgs)
+	}
+	if _, err := mgr.GetAvailableUpdates(context.Background()); err != nil {
+		t.Fatalf("offline GetAvailableUpdates failed: %v", err)
+	}
+	if len(ranArgs) != 1 || strings.Join(ranArgs[0], " ") != "list --upgradable" {
+		t.Errorf("expected local apt list --upgradable in offline mode, got: %v", ranArgs)
+	}
+}
+
+func TestAptManager_UpgradePackagesDetailed_PartialFailure(t *testing.T) {
+	var calls [][]string
+	mgr := NewAptManager()
+	mgr.exePath = "/usr/bin/apt-get"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			calls = append(calls, append([]string(nil), args...))
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "curl git") {
+				return errors.New("exit status 100")
+			}
+			if strings.HasSuffix(joined, " git") {
+				return errors.New("exit status 100")
+			}
+			return nil
+		},
+	}
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"curl", "git"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+	if len(calls) != 3 {
+		t.Errorf("expected 1 bulk + 2 fallback calls, got %d", len(calls))
+	}
+}

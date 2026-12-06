@@ -108,3 +108,79 @@ func TestCargo_DoesNotFallBackToPrereleaseNewestVersion(t *testing.T) {
 		t.Errorf("unexpected URL: %q", requestedURL)
 	}
 }
+
+func TestCargoManager_Version(t *testing.T) {
+	mgr := NewCargoManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("cargo 1.80.0 (376290515 2024-07-16)\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "1.80.0 (376290515 2024-07-16)" {
+		t.Fatalf("unexpected cargo version: %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
+
+func TestCargoManager_OfflineInstallFlags(t *testing.T) {
+	var ran [][]string
+	mgr := NewCargoManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if err := mgr.UpgradePackage(context.Background(), "ripgrep"); err != nil {
+		t.Fatalf("offline UpgradePackage failed: %v", err)
+	}
+	if err := mgr.InstallPackage(context.Background(), "fd-find", "10.0.0"); err != nil {
+		t.Fatalf("offline InstallPackage failed: %v", err)
+	}
+	if len(ran) != 2 {
+		t.Fatalf("expected 2 commands, got %d", len(ran))
+	}
+	for i, args := range ran {
+		if !strings.Contains(strings.Join(args, " "), "--offline") {
+			t.Errorf("expected --offline flag in cargo command %d, got: %v", i, args)
+		}
+	}
+}
+
+func TestCargoManager_BulkAndDetailed(t *testing.T) {
+	var ran [][]string
+	mgr := NewCargoManager()
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, append([]string(nil), args...))
+			if len(args) > 2 {
+				return errors.New("bulk failed")
+			}
+			if len(args) == 2 && args[1] == "bad-crate" {
+				return errors.New("compile failed")
+			}
+			return nil
+		},
+	}
+
+	results, err := mgr.UpgradePackagesDetailed(context.Background(), []string{"ripgrep", "bad-crate"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(results) != 2 || !results[0].Succeeded || results[1].Succeeded || results[1].Error == nil {
+		t.Fatalf("unexpected detailed results: %+v", results)
+	}
+	if len(ran) != 3 {
+		t.Errorf("expected 1 bulk + 2 single calls, got %v", ran)
+	}
+}

@@ -33,9 +33,12 @@ func genMarkdownTree(cmd *cobra.Command, dir string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 
-	return genMarkdownCustom(cmd, f)
+	if err := genMarkdownCustom(cmd, f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func genMarkdownCustom(cmd *cobra.Command, w io.Writer) error {
@@ -126,6 +129,22 @@ func hasSeeAlso(cmd *cobra.Command) bool {
 	return false
 }
 
+func findOrphanedMarkdownFiles(dir string, generatedSet map[string]bool) ([]string, error) {
+	existingFiles, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil {
+		return nil, err
+	}
+	var orphans []string
+	for _, f := range existingFiles {
+		base := filepath.Base(f)
+		if !generatedSet[base] {
+			orphans = append(orphans, f)
+		}
+	}
+	sort.Strings(orphans)
+	return orphans, nil
+}
+
 func TestCLIDocumentationUpToDate(t *testing.T) {
 	docsDir := filepath.Join("..", "docs", "cli")
 	tempDir := t.TempDir()
@@ -145,6 +164,11 @@ func TestCLIDocumentationUpToDate(t *testing.T) {
 		t.Fatalf("no markdown doc files were generated in %s", tempDir)
 	}
 
+	generatedSet := make(map[string]bool, len(generatedFiles))
+	for _, genFile := range generatedFiles {
+		generatedSet[filepath.Base(genFile)] = true
+	}
+
 	if *updateDocs {
 		if err := os.MkdirAll(docsDir, 0755); err != nil {
 			t.Fatalf("failed to create docsDir %s: %v", docsDir, err)
@@ -157,6 +181,15 @@ func TestCLIDocumentationUpToDate(t *testing.T) {
 			}
 			if err := os.WriteFile(destFile, content, 0644); err != nil {
 				t.Fatalf("failed to write %s: %v", destFile, err)
+			}
+		}
+		orphans, err := findOrphanedMarkdownFiles(docsDir, generatedSet)
+		if err != nil {
+			t.Fatalf("failed to check for orphaned docs in %s: %v", docsDir, err)
+		}
+		for _, orphan := range orphans {
+			if err := os.Remove(orphan); err != nil {
+				t.Fatalf("failed to remove orphaned doc %s: %v", orphan, err)
 			}
 		}
 		return
@@ -183,5 +216,29 @@ func TestCLIDocumentationUpToDate(t *testing.T) {
 		if normGen != normCommitted {
 			t.Errorf("CLI doc %s is out of date. Run 'go test ./cmd -update' to regenerate.", baseName)
 		}
+	}
+
+	orphans, err := findOrphanedMarkdownFiles(docsDir, generatedSet)
+	if err != nil {
+		t.Fatalf("failed to check for orphaned docs in %s: %v", docsDir, err)
+	}
+	for _, orphan := range orphans {
+		t.Errorf("orphaned CLI doc file %s is no longer generated. Run 'go test ./cmd -update' to prune.", filepath.Base(orphan))
+	}
+}
+
+func TestFindOrphanedMarkdownFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"pw.md", "pw_old_removed.md", "README.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("test"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orphans, err := findOrphanedMarkdownFiles(dir, map[string]bool{"pw.md": true})
+	if err != nil {
+		t.Fatalf("findOrphanedMarkdownFiles failed: %v", err)
+	}
+	if len(orphans) != 1 || filepath.Base(orphans[0]) != "pw_old_removed.md" {
+		t.Fatalf("expected only pw_old_removed.md as orphan, got: %v", orphans)
 	}
 }

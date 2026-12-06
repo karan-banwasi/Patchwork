@@ -141,3 +141,54 @@ func TestPnpmManager_OfflineEmptyManifestAndWantedFallback(t *testing.T) {
 		t.Errorf("expected error for pnpm error JSON")
 	}
 }
+
+func TestPnpmManager_Version(t *testing.T) {
+	mgr := NewPnpmManager()
+	mgr.exePath = "pnpm"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			_, _ = stdout.Write([]byte("9.7.0\n"))
+			return nil
+		},
+	}
+	ver, err := mgr.Version(context.Background())
+	if err != nil || ver != "9.7.0" {
+		t.Fatalf("expected 9.7.0, got %q, %v", ver, err)
+	}
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			return errors.New("exit status 1")
+		},
+	}
+	if ver, err := mgr.Version(context.Background()); err == nil || ver != "unknown" {
+		t.Errorf("expected unknown + error, got %q, %v", ver, err)
+	}
+}
+
+func TestPnpmManager_OfflineMode(t *testing.T) {
+	var ran [][]string
+	mgr := NewPnpmManager()
+	mgr.exePath = "pnpm"
+	mgr.runner = &mockRunner{
+		runFunc: func(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+			ran = append(ran, args)
+			return nil
+		},
+	}
+	mgr.SetOffline(true)
+	if !mgr.RequiresNetwork() {
+		t.Errorf("expected RequiresNetwork() == true")
+	}
+	if updates, err := mgr.GetAvailableUpdates(context.Background()); err != nil || len(updates) != 0 {
+		t.Fatalf("expected empty updates, got %+v, %v", updates, err)
+	}
+	if len(ran) != 0 {
+		t.Errorf("expected 0 runner calls in offline GetAvailableUpdates, got: %v", ran)
+	}
+	if err := mgr.UpgradePackages(context.Background(), []string{"prettier"}); err != nil {
+		t.Fatalf("offline UpgradePackages failed: %v", err)
+	}
+	if len(ran) != 1 || !strings.Contains(strings.Join(ran[0], " "), "--offline") {
+		t.Errorf("expected --offline flag in pnpm upgrade, got: %v", ran)
+	}
+}

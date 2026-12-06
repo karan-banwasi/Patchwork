@@ -1,6 +1,7 @@
 package pm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -262,4 +264,38 @@ func ExtractExitCode(err error) (int, bool) {
 		}
 	}
 	return -1, false
+}
+
+// RunVersion executes a version probe command through runner (defaulting to ExecRunner{}).
+// When exeFn fails and runner is a non-production mock runner, fallbackExe is used so
+// unit tests remain hermetic across operating systems.
+func RunVersion(ctx context.Context, runner Runner, exeFn func() (string, error), fallbackExe string, args ...string) (string, error) {
+	if runner == nil {
+		runner = ExecRunner{}
+	}
+	exe, err := exeFn()
+	if err != nil {
+		if !IsExecRunner(runner) && fallbackExe != "" {
+			exe = fallbackExe
+		} else {
+			return "", err
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if runErr := runner.Run(ctx, exe, args, nil, &stdout, &stderr); runErr != nil {
+		return "unknown", runErr
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
+// FirstLine returns the trimmed first line of s.
+func FirstLine(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+		return strings.TrimSpace(trimmed[:idx])
+	}
+	return trimmed
 }
