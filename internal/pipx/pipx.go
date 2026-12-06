@@ -285,9 +285,9 @@ func (p *PipxManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(remoteCandidates) {
-			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %v", len(remoteCandidates), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %w", len(remoteCandidates), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %v", p.Name(), len(lookupErrs), len(remoteCandidates), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %w", p.Name(), len(lookupErrs), len(remoteCandidates), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

@@ -98,7 +98,6 @@ func Append(entry Entry) error {
 	if err != nil {
 		return fmt.Errorf("open history file: %w", err)
 	}
-	defer f.Close()
 
 	if err := os.Chmod(path, 0600); err != nil {
 		// Non-fatal on Windows
@@ -106,10 +105,15 @@ func Append(entry Entry) error {
 	}
 
 	if _, err := f.Write(line); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("write history entry: %w", err)
 	}
 	if err := f.Sync(); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("sync history file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close history file: %w", err)
 	}
 	return nil
 }

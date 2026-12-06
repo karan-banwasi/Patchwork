@@ -20,7 +20,7 @@ func TestInstallScript_PowerShell(t *testing.T) {
 	}
 	testScript := filepath.Join(repoRoot, "tests", "install_test.ps1")
 
-	cmd := exec.Command(psExe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", testScript)
+	cmd := exec.CommandContext(t.Context(), psExe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", testScript)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("install_test.ps1 failed with error %v:\n%s", err, string(out))

@@ -86,6 +86,7 @@ func (n *NpmManager) Version(ctx context.Context) (string, error) {
 func (n *NpmManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := npmPath()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	fmt.Fprintln(out, "--- Cleaning up npm cache ---")

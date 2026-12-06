@@ -106,7 +106,7 @@ func TestDetermine_CanceledNilAndWrappedExecExitError(t *testing.T) {
 		t.Errorf("Determine(canceledCtx, nil) = %d, want %d", got, ExitCanceled)
 	}
 
-	execErr := exec.Command(os.Args[0], "-invalid-flag-for-exitcode-test").Run()
+	execErr := exec.CommandContext(t.Context(), os.Args[0], "-invalid-flag-for-exitcode-test").Run()
 	if execErr == nil {
 		t.Fatal("expected non-zero exit from test binary with invalid flag")
 	}

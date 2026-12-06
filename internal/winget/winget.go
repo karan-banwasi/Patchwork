@@ -114,6 +114,7 @@ func wingetPath() (string, error) {
 		return exec.LookPath("winget.exe")
 	}
 	path := filepath.Join(localAppData, "Microsoft", "WindowsApps", "winget.exe")
+	//nolint:gosec // G703: %LOCALAPPDATA%\Microsoft\WindowsApps\winget.exe lookup
 	if _, err := os.Stat(path); err != nil {
 		if fallbackPath, errLook := exec.LookPath("winget.exe"); errLook == nil {
 			return fallbackPath, nil

@@ -106,6 +106,7 @@ func (s *ScoopManager) Version(ctx context.Context) (string, error) {
 func (s *ScoopManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := scoopPath()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	fmt.Fprintln(out, "--- Cleaning up Scoop (old versions & download cache) ---")
@@ -155,6 +156,7 @@ func scoopPath() (string, error) {
 		if envVal := os.Getenv(envKey); envVal != "" {
 			for _, shim := range []string{"scoop.cmd", "scoop.exe"} {
 				path := filepath.Join(envVal, "shims", shim)
+				//nolint:gosec // G703: SCOOP/SCOOP_GLOBAL env vars intentionally specify user's Scoop root
 				if _, err := os.Stat(path); err == nil {
 					return path, nil
 				}
@@ -165,10 +167,12 @@ func scoopPath() (string, error) {
 	userProfile := os.Getenv("USERPROFILE")
 	if userProfile != "" {
 		shimCmd := filepath.Join(userProfile, "scoop", "shims", "scoop.cmd")
+		//nolint:gosec // G703: standard %USERPROFILE%\scoop shim lookup
 		if _, err := os.Stat(shimCmd); err == nil {
 			return shimCmd, nil
 		}
 		shimExe := filepath.Join(userProfile, "scoop", "shims", "scoop.exe")
+		//nolint:gosec // G703: standard %USERPROFILE%\scoop shim lookup
 		if _, err := os.Stat(shimExe); err == nil {
 			return shimExe, nil
 		}

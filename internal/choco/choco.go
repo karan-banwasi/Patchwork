@@ -108,6 +108,7 @@ func chocoPath() (string, error) {
 	programData := os.Getenv("ProgramData")
 	if programData != "" {
 		chocoExe := filepath.Join(programData, "chocolatey", "bin", "choco.exe")
+		//nolint:gosec // G703: standard %ProgramData%\chocolatey binary lookup
 		if _, err := os.Stat(chocoExe); err == nil {
 			return chocoExe, nil
 		}

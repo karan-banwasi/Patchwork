@@ -134,6 +134,7 @@ func (z *ZypperManager) Refresh(ctx context.Context) error {
 func (z *ZypperManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := z.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := z.runner

@@ -113,6 +113,7 @@ func (b *BunManager) IsAvailable(ctx context.Context) bool {
 func (b *BunManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := b.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := b.runner
@@ -342,9 +343,9 @@ func (b *BunManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(installed) {
-			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %v", len(installed), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any packages (0 of %d checked): %w", len(installed), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %v", b.Name(), len(lookupErrs), len(installed), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d packages could not be checked; network error: %w", b.Name(), len(lookupErrs), len(installed), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

@@ -253,9 +253,9 @@ func (c *CargoManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]p
 
 	if len(lookupErrs) > 0 {
 		if len(lookupErrs) == len(crates) {
-			return nil, nil, fmt.Errorf("failed to check any crates (0 of %d checked): %v", len(crates), lookupErrs[0])
+			return nil, nil, fmt.Errorf("failed to check any crates (0 of %d checked): %w", len(crates), lookupErrs[0])
 		}
-		warning := fmt.Errorf("[%s] %d of %d crates could not be checked; network error: %v", c.Name(), len(lookupErrs), len(crates), lookupErrs[0])
+		warning := fmt.Errorf("[%s] %d of %d crates could not be checked; network error: %w", c.Name(), len(lookupErrs), len(crates), lookupErrs[0])
 		return updates, []error{warning}, nil
 	}
 

@@ -141,6 +141,7 @@ func (d *DnfManager) Refresh(ctx context.Context) error {
 func (d *DnfManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := d.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := d.runner

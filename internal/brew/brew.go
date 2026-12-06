@@ -121,6 +121,7 @@ func (b *BrewManager) Refresh(ctx context.Context) error {
 func (b *BrewManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := b.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	fmt.Fprintln(out, "--- Cleaning up Homebrew cache and old versions ---")
@@ -207,6 +208,7 @@ func brewPath() (string, error) {
 		standardPaths = append(standardPaths, filepath.Join(home, ".linuxbrew", "bin", "brew"))
 	}
 	for _, p := range standardPaths {
+		//nolint:gosec // G703: standard Homebrew installation path lookup (including $HOME/.linuxbrew)
 		if info, err := os.Stat(p); err == nil && !info.IsDir() {
 			return p, nil
 		}

@@ -293,7 +293,7 @@ func TestAdversarial_ProcessExitCode3_EmpiricalOSProcess(t *testing.T) {
 
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcessInteractiveCancel")
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=TestHelperProcessInteractiveCancel")
 			cmd.Env = append(os.Environ(), "GO_TEST_SUBPROCESS_CANCEL="+sc.subEnv)
 
 			var stdout, stderr bytes.Buffer

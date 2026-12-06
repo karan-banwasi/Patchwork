@@ -18,7 +18,7 @@ func runUpdateManifestsScript(t *testing.T, bashPath string, args ...string) (st
 	}
 	scriptPath := filepath.ToSlash(filepath.Join(repoRoot, "scripts", "update-manifests.sh"))
 	cmdArgs := append([]string{scriptPath}, args...)
-	c := exec.Command(bashPath, cmdArgs...)
+	c := exec.CommandContext(t.Context(), bashPath, cmdArgs...)
 	out, err := c.CombinedOutput()
 	return string(out), err
 }

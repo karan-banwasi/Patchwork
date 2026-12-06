@@ -99,6 +99,7 @@ func (p *PnpmManager) IsAvailable(ctx context.Context) bool {
 func (p *PnpmManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := p.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := p.runner

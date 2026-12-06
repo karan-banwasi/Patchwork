@@ -18,7 +18,7 @@ func TestMainBuildsAndRuns(t *testing.T) {
 	outBin := filepath.Join(tmpDir, binName)
 
 	// Build cmd/pw
-	buildCmd := exec.Command("go", "build", "-o", outBin, ".")
+	buildCmd := exec.CommandContext(t.Context(), "go", "build", "-o", outBin, ".")
 	buildCmd.Env = os.Environ()
 	output, err := buildCmd.CombinedOutput()
 	if err != nil {
@@ -26,7 +26,7 @@ func TestMainBuildsAndRuns(t *testing.T) {
 	}
 
 	// Verify executing --help
-	helpCmd := exec.Command(outBin, "--help")
+	helpCmd := exec.CommandContext(t.Context(), outBin, "--help")
 	helpOutput, err := helpCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("failed to run %s --help: %v\nOutput: %s", outBin, err, string(helpOutput))
@@ -37,7 +37,7 @@ func TestMainBuildsAndRuns(t *testing.T) {
 	}
 
 	// Verify executing version
-	verCmd := exec.Command(outBin, "version")
+	verCmd := exec.CommandContext(t.Context(), outBin, "version")
 	verOutput, err := verCmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("failed to run %s version: %v\nOutput: %s", outBin, err, string(verOutput))

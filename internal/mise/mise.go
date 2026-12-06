@@ -99,6 +99,7 @@ func (m *MiseManager) IsAvailable(ctx context.Context) bool {
 func (m *MiseManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := m.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := m.runner

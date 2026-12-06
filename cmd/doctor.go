@@ -68,6 +68,7 @@ func findPWInstallationsOnPath(pathEnv string) []string {
 		}
 		for _, name := range exeNames {
 			candidate := filepath.Join(dir, name)
+			//nolint:gosec // G703: inspecting user's PATH entries to detect duplicate manager binaries
 			info, err := os.Stat(candidate)
 			if err != nil || info.IsDir() {
 				continue

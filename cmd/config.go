@@ -185,6 +185,7 @@ func newConfigEditCmd() *cobra.Command {
 			}
 
 			cmdArgs := append(editorArgs[1:], path)
+			//nolint:gosec // G204,G702: user-configured $EDITOR/$VISUAL intentionally launched on user config path
 			editorCmd := exec.CommandContext(cmd.Context(), editorArgs[0], cmdArgs...)
 			editorCmd.Stdin = cmd.InOrStdin()
 			editorCmd.Stdout = cmd.OutOrStdout()

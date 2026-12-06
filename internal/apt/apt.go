@@ -141,6 +141,7 @@ func (a *AptManager) Refresh(ctx context.Context) error {
 func (a *AptManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := a.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := a.runner

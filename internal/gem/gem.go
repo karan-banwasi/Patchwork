@@ -99,6 +99,7 @@ func (g *GemManager) IsAvailable(ctx context.Context) bool {
 func (g *GemManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := g.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := g.runner

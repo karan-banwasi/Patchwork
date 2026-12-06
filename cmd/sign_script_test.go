@@ -25,7 +25,7 @@ func findWorkingBash(t *testing.T) string {
 		if c == "" {
 			continue
 		}
-		if out, err := exec.Command(c, "-c", "exit 0").CombinedOutput(); err == nil {
+		if out, err := exec.CommandContext(t.Context(), c, "-c", "exit 0").CombinedOutput(); err == nil {
 			_ = out
 			return c
 		}
@@ -42,7 +42,7 @@ func runSignScript(t *testing.T, bashPath string, extraEnv map[string]string, ar
 	}
 	scriptPath := filepath.ToSlash(filepath.Join(repoRoot, "scripts", "sign-windows.sh"))
 	cmdArgs := append([]string{scriptPath}, args...)
-	c := exec.Command(bashPath, cmdArgs...)
+	c := exec.CommandContext(t.Context(), bashPath, cmdArgs...)
 
 	baseEnv := make([]string, 0, len(os.Environ())+len(extraEnv))
 	azureKeys := map[string]bool{

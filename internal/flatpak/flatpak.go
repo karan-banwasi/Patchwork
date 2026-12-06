@@ -118,6 +118,7 @@ func flatpakPath() (string, error) {
 func (f *FlatpakManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := f.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := f.runner

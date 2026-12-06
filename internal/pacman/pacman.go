@@ -115,6 +115,7 @@ func pacmanPath() (string, error) {
 func (p *PacmanManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Writer) error {
 	exe, err := p.Path()
 	if err != nil {
+		//nolint:nilerr // Cleanup intentionally skips uninstalled package managers
 		return nil
 	}
 	runner := p.runner
