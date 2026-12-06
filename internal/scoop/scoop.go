@@ -19,6 +19,7 @@ var (
 	_ pm.Manager        = (*ScoopManager)(nil)
 	_ pm.Locator        = (*ScoopManager)(nil)
 	_ pm.Cleaner        = (*ScoopManager)(nil)
+	_ pm.Deferrer       = (*ScoopManager)(nil)
 	_ pm.Refresher      = (*ScoopManager)(nil)
 	_ pm.IOConfigurable = (*ScoopManager)(nil)
 )
@@ -64,6 +65,20 @@ func (s *ScoopManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
 
 func (s *ScoopManager) ValidateID(id string) error {
 	return pm.ValidateScoopID(id)
+}
+
+// ShouldDefer reports whether upgrading id may close or restart the host shell or terminal.
+func (s *ScoopManager) ShouldDefer(id string) bool {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
+		norm = norm[idx+1:]
+	}
+	switch norm {
+	case "pwsh", "pwsh-beta", "powershell", "windows-terminal", "windows-terminal-preview":
+		return true
+	default:
+		return false
+	}
 }
 
 // Path resolves the path to the scoop CLI executable.

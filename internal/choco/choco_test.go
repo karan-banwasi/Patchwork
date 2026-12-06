@@ -243,3 +243,29 @@ func TestParseChocoOutput_IgnoresNonVersionTextAndExitCode2(t *testing.T) {
 		t.Errorf("expected context.Canceled from UpgradePackagesDetailed, got: %v", cancelErr)
 	}
 }
+
+func TestChocoManager_ShouldDefer(t *testing.T) {
+	mgr := NewChocoManager()
+	var _ pm.Deferrer = mgr
+
+	deferCases := []string{
+		"powershell-core",
+		"PowerShell-Core",
+		"powershell",
+		"pwsh",
+		"microsoft-windows-terminal",
+		"  Microsoft-Windows-Terminal  ",
+	}
+	for _, id := range deferCases {
+		if !mgr.ShouldDefer(id) {
+			t.Errorf("expected ShouldDefer(%q) to be true", id)
+		}
+	}
+
+	nonDeferCases := []string{"git.install", "nodejs", "7zip", ""}
+	for _, id := range nonDeferCases {
+		if mgr.ShouldDefer(id) {
+			t.Errorf("expected ShouldDefer(%q) to be false", id)
+		}
+	}
+}

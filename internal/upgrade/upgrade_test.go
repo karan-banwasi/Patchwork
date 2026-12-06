@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/choco"
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/scoop"
 )
 
 type mockUpgradeManager struct {
@@ -481,5 +483,65 @@ func TestExecutor_Execute_ParallelDisablesBufferedStdin(t *testing.T) {
 	})
 	if summary.Succeeded != 1 || len(m1.seenStdins) == 0 || !m1.seenStdins[0] {
 		t.Errorf("expected serial mode to forward Stdin, got %v", m1.seenStdins)
+	}
+}
+
+type delegatingDeferUpgradeManager struct {
+	mockUpgradeManager
+	deferrer pm.Deferrer
+	orderLog *[]string
+}
+
+func (m *delegatingDeferUpgradeManager) ShouldDefer(id string) bool {
+	return m.deferrer.ShouldDefer(id)
+}
+
+func (m *delegatingDeferUpgradeManager) UpgradePackage(ctx context.Context, id string) error {
+	*m.orderLog = append(*m.orderLog, m.name+":"+id)
+	return m.mockUpgradeManager.UpgradePackage(ctx, id)
+}
+
+func TestPlanAndExecutor_ScoopAndChocoDeferralPhase2(t *testing.T) {
+	realScoop := scoop.NewScoopManager()
+	realChoco := choco.NewChocoManager()
+
+	targets := []pm.PackageUpdate{
+		{Id: "main/pwsh", ManagerName: "scoop"},
+		{Id: "microsoft-windows-terminal", ManagerName: "choco"},
+		{Id: "git", ManagerName: "scoop"},
+		{Id: "7zip.install", ManagerName: "choco"},
+	}
+
+	plan := NewPlan(pm.NewRegistry(realScoop, realChoco), targets, nil)
+	if len(plan.Targets) != 4 {
+		t.Fatalf("expected 4 targets, got %d", len(plan.Targets))
+	}
+	if plan.Targets[0].Id != "git" || plan.Targets[1].Id != "7zip.install" {
+		t.Errorf("expected regular packages first in plan, got %+v", plan.Targets)
+	}
+	if plan.Targets[2].Id != "main/pwsh" || plan.Targets[3].Id != "microsoft-windows-terminal" {
+		t.Errorf("expected deferred shell/terminal packages last in plan, got %+v", plan.Targets)
+	}
+
+	var execOrder []string
+	mScoop := &delegatingDeferUpgradeManager{
+		mockUpgradeManager: mockUpgradeManager{name: "scoop", available: true},
+		deferrer:           realScoop,
+		orderLog:           &execOrder,
+	}
+	mChoco := &delegatingDeferUpgradeManager{
+		mockUpgradeManager: mockUpgradeManager{name: "choco", available: true},
+		deferrer:           realChoco,
+		orderLog:           &execOrder,
+	}
+
+	exec := NewExecutor(pm.NewRegistry(mScoop, mChoco), nil, nil)
+	exec.Concurrency = 1
+	summary := exec.Execute(context.Background(), plan)
+	if summary.Succeeded != 4 || summary.Failed != 0 {
+		t.Fatalf("expected 4 succeeded, got %+v", summary)
+	}
+	if len(execOrder) != 4 || execOrder[2] != "scoop:main/pwsh" || execOrder[3] != "choco:microsoft-windows-terminal" {
+		t.Errorf("expected deferred packages to execute in Phase 2, got order: %v", execOrder)
 	}
 }

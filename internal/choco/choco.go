@@ -17,6 +17,7 @@ import (
 var (
 	_ pm.Manager        = (*ChocoManager)(nil)
 	_ pm.Locator        = (*ChocoManager)(nil)
+	_ pm.Deferrer       = (*ChocoManager)(nil)
 	_ pm.IOConfigurable = (*ChocoManager)(nil)
 )
 
@@ -61,6 +62,16 @@ func (c *ChocoManager) SetIO(stdin io.Reader, stdout, stderr io.Writer) {
 
 func (c *ChocoManager) ValidateID(id string) error {
 	return pm.ValidateChocoID(id)
+}
+
+// ShouldDefer reports whether upgrading id may close or restart the host shell or terminal.
+func (c *ChocoManager) ShouldDefer(id string) bool {
+	switch strings.ToLower(strings.TrimSpace(id)) {
+	case "powershell-core", "powershell", "pwsh", "microsoft-windows-terminal":
+		return true
+	default:
+		return false
+	}
 }
 
 // Path resolves the path to the Chocolatey executable.

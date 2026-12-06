@@ -165,3 +165,31 @@ func TestParseScoopOutput_FiltersHeldRemovedFailedAndBlankLatest(t *testing.T) {
 		t.Fatalf("expected only goodpkg, got: %+v", updates)
 	}
 }
+
+func TestScoopManager_ShouldDefer(t *testing.T) {
+	mgr := NewScoopManager()
+	var _ pm.Deferrer = mgr
+
+	deferCases := []string{
+		"pwsh",
+		"PWSH",
+		"main/pwsh",
+		"versions/pwsh-beta",
+		"powershell",
+		"extras/windows-terminal",
+		"windows-terminal-preview",
+		"  extras/Windows-Terminal  ",
+	}
+	for _, id := range deferCases {
+		if !mgr.ShouldDefer(id) {
+			t.Errorf("expected ShouldDefer(%q) to be true", id)
+		}
+	}
+
+	nonDeferCases := []string{"git", "curl", "main/7zip", "posh-git", ""}
+	for _, id := range nonDeferCases {
+		if mgr.ShouldDefer(id) {
+			t.Errorf("expected ShouldDefer(%q) to be false", id)
+		}
+	}
+}
