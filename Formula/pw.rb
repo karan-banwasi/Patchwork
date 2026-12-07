@@ -1,8 +1,8 @@
 class Pw < Formula
   desc "Cross-platform CLI tool to check and manage package updates across multiple package managers"
   homepage "https://github.com/karan-banwasi/Patchwork"
-  url "https://github.com/karan-banwasi/Patchwork/archive/refs/tags/v0.3.4.tar.gz"
-  sha256 "6963579fd9ffffd11395b693adab9675dec722926a422f4645fd51d396845b5e"
+  url "https://github.com/karan-banwasi/Patchwork/archive/refs/tags/v0.4.0.tar.gz"
+  sha256 "8a512c9fe828e2f3e1c9ff400ac94b51185260fd11db535a425ea7ceffb7a996"
   license "MIT"
   head "https://github.com/karan-banwasi/Patchwork.git", branch: "main"
 

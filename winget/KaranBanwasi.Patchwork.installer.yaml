@@ -1,16 +1,16 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
 
 PackageIdentifier: KaranBanwasi.Patchwork
-PackageVersion: 0.3.4
+PackageVersion: 0.4.0
 InstallerType: portable
 Commands:
   - pw
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.4/pw.exe
-    InstallerSha256: 9006B3B576BE71EC5F4E283E5A943941C42CD7668D459AC66AD5DA28EEDF0DBC
+    InstallerUrl: https://github.com/karan-banwasi/Patchwork/releases/download/v0.4.0/pw.exe
+    InstallerSha256: 6F377629BC1853737D425A8D0D772D4ED2ACEA32A30193D5E9F61CF4DD621362
   - Architecture: arm64
-    InstallerUrl: https://github.com/karan-banwasi/Patchwork/releases/download/v0.3.4/pw-arm64.exe
-    InstallerSha256: C4BEE5C20685A4ED874620E23975EC01A214253F6067A66DDAE2AEE9A5361F6A
+    InstallerUrl: https://github.com/karan-banwasi/Patchwork/releases/download/v0.4.0/pw-arm64.exe
+    InstallerSha256: E50A0D9DBEAC5D7E98ED1AB6C05B9BAAA49FF25216FE1ADC0531B932062A5EA1
 ManifestType: installer
 ManifestVersion: 1.12.0
