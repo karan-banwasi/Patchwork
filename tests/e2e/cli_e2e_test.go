@@ -1095,6 +1095,15 @@ func TestCLI_OutdatedPackageLifecycle_Npm(t *testing.T) {
 		t.Fatalf("mkdir npm-cache: %v", err)
 	}
 
+	// Resolve symlinks (e.g. macOS /var -> /private/var) so npm's Arborist treats
+	// the global prefix as a concrete root node rather than a Link node during `npm outdated -g`.
+	if realPrefix, err := filepath.EvalSymlinks(npmPrefix); err == nil {
+		npmPrefix = realPrefix
+	}
+	if realCache, err := filepath.EvalSymlinks(npmCache); err == nil {
+		npmCache = realCache
+	}
+
 	npmEnv := map[string]string{
 		"NPM_CONFIG_PREFIX":          npmPrefix,
 		"NPM_CONFIG_CACHE":           npmCache,
