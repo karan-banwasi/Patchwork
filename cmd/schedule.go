@@ -77,7 +77,7 @@ func newScheduleEnableCmd() *cobra.Command {
 				return fmt.Errorf("failed to save schedule state: %w", err)
 			}
 
-			cmd.Printf("Scheduled background checks enabled (interval: %s, notify: %v).\n", normInterval, notify)
+			fmt.Fprintf(cmd.OutOrStdout(), "Scheduled background checks enabled (interval: %s, notify: %v).\n", normInterval, notify)
 			return nil
 		},
 	}
@@ -110,7 +110,7 @@ func newScheduleDisableCmd() *cobra.Command {
 				return fmt.Errorf("failed to save schedule state: %w", err)
 			}
 
-			cmd.Println("Scheduled background checks disabled.")
+			fmt.Fprintln(cmd.OutOrStdout(), "Scheduled background checks disabled.")
 			return nil
 		},
 	}
@@ -179,15 +179,16 @@ func newScheduleStatusCmd() *cobra.Command {
 			cachedUpdates, cacheValid := loadEffectiveCachedUpdates()
 
 			if barOut {
+				out := cmd.OutOrStdout()
 				if cacheValid {
-					cmd.Println(formatStatusBarSummary(len(cachedUpdates)))
+					fmt.Fprintln(out, formatStatusBarSummary(len(cachedUpdates)))
 					return nil
 				}
 				if !st.LastRun.IsZero() {
-					cmd.Println(formatStatusBarSummary(st.LastCount))
+					fmt.Fprintln(out, formatStatusBarSummary(st.LastCount))
 					return nil
 				}
-				cmd.Println("pw: not checked")
+				fmt.Fprintln(out, "pw: not checked")
 				return nil
 			}
 

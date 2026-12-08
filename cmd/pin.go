@@ -135,11 +135,11 @@ func newPinCmd() *cobra.Command {
 				id := strings.TrimSpace(rawID)
 				if !verChanged && !reasonChanged && !expiresChanged {
 					if !cfg.Pin(id) {
-						cmd.Printf("Package %q is already pinned.\n", id)
+						fmt.Fprintf(cmd.OutOrStdout(), "Package %q is already pinned.\n", id)
 						continue
 					}
 					anyChanged = true
-					cmd.Printf("Pinned package %q (will be skipped during check and upgrade).\n", id)
+					fmt.Fprintf(cmd.OutOrStdout(), "Pinned package %q (will be skipped during check and upgrade).\n", id)
 				} else {
 					existing, found := findExistingPin(cfg, id)
 					entry := config.PinEntry{
@@ -173,7 +173,7 @@ func newPinCmd() *cobra.Command {
 					if entry.ExpiresAt != nil {
 						details = append(details, fmt.Sprintf("expires: %s", entry.ExpiresAt.Format("2006-01-02")))
 					}
-					cmd.Printf("Pinned package %q (%s).\n", id, strings.Join(details, ", "))
+					fmt.Fprintf(cmd.OutOrStdout(), "Pinned package %q (%s).\n", id, strings.Join(details, ", "))
 				}
 			}
 			if anyChanged {
@@ -228,7 +228,7 @@ func newUnpinCmd() *cobra.Command {
 					continue
 				}
 				anyChanged = true
-				cmd.Printf("Unpinned package %q.\n", id)
+				fmt.Fprintf(cmd.OutOrStdout(), "Unpinned package %q.\n", id)
 			}
 			if anyChanged {
 				if err := cfg.Save(); err != nil {
@@ -293,11 +293,12 @@ func newPinnedCmd() *cobra.Command {
 				}
 				return encodeIndentedJSON(cmd.OutOrStdout(), out)
 			}
+			out := cmd.OutOrStdout()
 			if len(cfg.Pins) == 0 {
-				cmd.Println("No packages are currently pinned.")
+				fmt.Fprintln(out, "No packages are currently pinned.")
 				return nil
 			}
-			cmd.Printf("Pinned packages (%d):\n", len(cfg.Pins))
+			fmt.Fprintf(out, "Pinned packages (%d):\n", len(cfg.Pins))
 			for _, p := range cfg.Pins {
 				mgrStr := "all managers"
 				if p.Manager != "" {
@@ -316,7 +317,7 @@ func newPinnedCmd() *cobra.Command {
 						line += " [EXPIRED]"
 					}
 				}
-				cmd.Println(line)
+				fmt.Fprintln(out, line)
 			}
 			return nil
 		},

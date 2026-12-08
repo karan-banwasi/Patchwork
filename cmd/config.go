@@ -47,25 +47,26 @@ func newConfigGetCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			out := cmd.OutOrStdout()
 			if val == nil {
-				cmd.Println("<not set>")
+				fmt.Fprintln(out, "<not set>")
 				return nil
 			}
 			switch v := val.(type) {
 			case string:
 				if v == "" {
-					cmd.Println("<not set>")
+					fmt.Fprintln(out, "<not set>")
 				} else {
-					cmd.Println(v)
+					fmt.Fprintln(out, v)
 				}
 			case bool:
-				cmd.Println(v)
+				fmt.Fprintln(out, v)
 			default:
 				data, err := json.MarshalIndent(v, "", "  ")
 				if err != nil {
 					return err
 				}
-				cmd.Println(string(data))
+				fmt.Fprintln(out, string(data))
 			}
 			return nil
 		},
@@ -90,7 +91,7 @@ func newConfigSetCmd() *cobra.Command {
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("failed to save config: %w", err)
 			}
-			cmd.Printf("Set %s = %s\n", args[0], args[1])
+			fmt.Fprintf(cmd.OutOrStdout(), "Set %s = %s\n", args[0], args[1])
 			return nil
 		},
 	}
@@ -114,7 +115,7 @@ func newConfigUnsetCmd() *cobra.Command {
 			if err := cfg.Save(); err != nil {
 				return fmt.Errorf("failed to save config: %w", err)
 			}
-			cmd.Printf("Unset %s\n", args[0])
+			fmt.Fprintf(cmd.OutOrStdout(), "Unset %s\n", args[0])
 			return nil
 		},
 	}
@@ -136,7 +137,7 @@ func newConfigListCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			cmd.Println(string(data))
+			fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return nil
 		},
 	}
@@ -198,7 +199,7 @@ func newConfigEditCmd() *cobra.Command {
 			if _, err := config.LoadFrom(path); err != nil {
 				return fmt.Errorf("warning: saved configuration file contains invalid JSON: %w", err)
 			}
-			cmd.Println("Configuration updated successfully.")
+			fmt.Fprintln(cmd.OutOrStdout(), "Configuration updated successfully.")
 			return nil
 		},
 	}
