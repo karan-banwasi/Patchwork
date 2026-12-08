@@ -14,7 +14,10 @@ This document lists all environment variables recognized, inspected, or honored 
 | `PATCHWORK_SCHEDULE_STATE` | Path | `%APPDATA%\Patchwork\schedule.json` (Windows)<br>`~/Library/Application Support/Patchwork/schedule.json` (macOS)<br>`~/.config/Patchwork/schedule.json` (Linux) | Overrides the location of the scheduled check state file used by `pw schedule`. |
 | `PATCHWORK_SELFUPDATE_CACHE` | Path | `%LOCALAPPDATA%\Patchwork\selfupdate-cache.json` (Windows)<br>`~/Library/Caches/Patchwork/selfupdate-cache.json` (macOS)<br>`~/.cache/Patchwork/selfupdate-cache.json` (Linux) | Overrides the location of the 24-hour passive self-update check cache. |
 | `PATCHWORK_NO_UPDATE_CHECK` | Boolean (`1`, `true`) | Unset | When set to `1` or `true`, disables passive background self-update checks and notices. |
+| `PATCHWORK_UPDATE_CHECK_URL` | URL or `off` | Build default (or `api.github.com`) | Overrides the passive 24-hour update-check endpoint. Set to `off`, `none`, or `github` to bypass any configured proxy and query `api.github.com` directly. |
 | `PATCHWORK_OFFLINE` | Boolean (`1`, `true`) | Unset | When set to `1` or `true`, forces offline mode equivalent to passing the `--offline` CLI flag. |
+| `DO_NOT_TRACK` | Boolean (`1`, `true`) | Unset | Standard telemetry opt-out; disables passive background self-update checks. |
+| `CI` | Boolean (`1`, `true`) | Unset | Automatically suppresses passive background self-update checks in CI environments. |
 
 ---
 

@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -19,7 +22,12 @@ const (
 	selfUpdateCacheTTL      = 24 * time.Hour
 	passiveCheckHTTPTimeout = 2 * time.Second
 	passiveCheckGraceWait   = 1500 * time.Millisecond
+	maxProxyResponseSize    = 64 << 10
 )
+
+// defaultUpdateCheckURL may be injected at release build time via -ldflags to route
+// passive 24h update checks through a lightweight caching proxy.
+var defaultUpdateCheckURL = ""
 
 var selfUpdateNoticeClient *http.Client
 
@@ -95,7 +103,7 @@ func shouldSuppressUpdateNotice(cmd *cobra.Command) bool {
 	if strings.TrimSpace(version) == "" || version == "dev" {
 		return true
 	}
-	if isEnvTruthy("PATCHWORK_OFFLINE") || isEnvTruthy("PATCHWORK_NO_UPDATE_CHECK") {
+	if isEnvTruthy("PATCHWORK_OFFLINE") || isEnvTruthy("PATCHWORK_NO_UPDATE_CHECK") || isEnvTruthy("DO_NOT_TRACK") || isEnvTruthy("CI") {
 		return true
 	}
 	if isBoolFlagSet(cmd, "json") || isBoolFlagSet(cmd, "quiet") || isBoolFlagSet(cmd, "offline") || isBoolFlagSet(cmd, "bar") {
@@ -119,6 +127,81 @@ func shouldSuppressUpdateNotice(cmd *cobra.Command) bool {
 		}
 	}
 	return false
+}
+
+func resolveUpdateCheckProxyURL() string {
+	if envURL, ok := os.LookupEnv("PATCHWORK_UPDATE_CHECK_URL"); ok {
+		trimmed := strings.TrimSpace(envURL)
+		if strings.EqualFold(trimmed, "off") || strings.EqualFold(trimmed, "none") || strings.EqualFold(trimmed, "github") {
+			return ""
+		}
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	if selfUpdateAPIBaseURL != defaultGitHubAPI {
+		return ""
+	}
+	return strings.TrimSpace(defaultUpdateCheckURL)
+}
+
+func passiveUpdateCheckUserAgent(ver, goos, goarch string) string {
+	v := strings.TrimSpace(ver)
+	if v == "" {
+		v = "unknown"
+	}
+	return fmt.Sprintf("patchwork/%s (%s/%s)", v, goos, goarch)
+}
+
+func fetchReleaseFromProxy(ctx context.Context, client *http.Client, proxyBaseURL, channel, userAgent string) (*ghRelease, error) {
+	parsed, err := url.Parse(strings.TrimSpace(proxyBaseURL))
+	if err != nil {
+		return nil, fmt.Errorf("invalid update check proxy URL: %w", err)
+	}
+	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return nil, fmt.Errorf("invalid update check proxy URL %q: must use http or https with a host", proxyBaseURL)
+	}
+
+	trimmedPath := strings.TrimRight(parsed.Path, "/")
+	if !strings.HasSuffix(trimmedPath, "/v1/latest") {
+		parsed.Path = trimmedPath + "/v1/latest"
+	} else {
+		parsed.Path = trimmedPath
+	}
+	q := parsed.Query()
+	q.Set("channel", channel)
+	parsed.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if userAgent != "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query update check proxy: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("update check proxy returned status %d", resp.StatusCode)
+	}
+
+	var rel ghRelease
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxProxyResponseSize)).Decode(&rel); err != nil {
+		return nil, fmt.Errorf("failed to decode proxy release info: %w", err)
+	}
+	if rel.TagName == "" {
+		return nil, fmt.Errorf("update check proxy returned empty tag_name")
+	}
+	if rel.Draft || (channel == channelStable && rel.Prerelease) {
+		return nil, fmt.Errorf("update check proxy returned ineligible release %s", rel.TagName)
+	}
+	return &rel, nil
 }
 
 type selfUpdateNoticeHandle struct {
@@ -159,12 +242,23 @@ func startPassiveSelfUpdateCheck(cmd *cobra.Command) *selfUpdateNoticeHandle {
 	}
 	apiBaseURL := selfUpdateAPIBaseURL
 	token := githubTokenFromEnv()
+	proxyURL := resolveUpdateCheckProxyURL()
+	userAgent := passiveUpdateCheckUserAgent(version, runtime.GOOS, runtime.GOARCH)
 
 	go func() {
 		defer cancel()
 		defer close(done)
 
-		rel, err := fetchTargetRelease(ctx, client, apiBaseURL, channel, token)
+		var rel *ghRelease
+		var err error
+		if proxyURL != "" {
+			rel, err = fetchReleaseFromProxy(ctx, client, proxyURL, channel, userAgent)
+			if (err != nil || rel == nil) && ctx.Err() == nil {
+				rel, err = fetchTargetRelease(ctx, client, apiBaseURL, channel, token)
+			}
+		} else {
+			rel, err = fetchTargetRelease(ctx, client, apiBaseURL, channel, token)
+		}
 		if err != nil || rel == nil || ctx.Err() != nil {
 			return
 		}

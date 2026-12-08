@@ -97,7 +97,7 @@ brew tap karan-banwasi/patchwork https://github.com/karan-banwasi/Patchwork
 brew install karan-banwasi/patchwork/pw
 ```
 
-Patchwork also natively queries and manages Homebrew formulae and casks out of the box (`pw check -m brew`, `pw upgrade -m brew`). When Patchwork is installed via Homebrew prefix, `pw self-update` recognizes the installation and prompts `brew upgrade pw`.
+Stable releases install prebuilt binaries for macOS (Apple Silicon & Intel) and Linux (`amd64` & `arm64`) with no Go compiler required (`--HEAD` builds from source). Patchwork also natively queries and manages Homebrew formulae and casks out of the box (`pw check -m brew`, `pw upgrade -m brew`). When Patchwork is installed via Homebrew prefix, `pw self-update` recognizes the installation and prompts `brew upgrade pw`.
 
 #### Manual Download (Pre-compiled Binary via curl)
 Download the pre-compiled standalone binary for your platform and architecture directly to `/usr/local/bin` (or `~/.local/bin`):
@@ -499,6 +499,11 @@ pw --version
 # Check whether a newer Patchwork release is available without modifying the binary
 pw self-update --check
 ```
+
+#### Update Checks & Privacy
+At most once every 24 hours (cached in `selfupdate-cache.json`), interactive `pw` commands run a lightweight background check for newer releases. When a cached update-check proxy is configured for official releases, `pw` sends only a standard `User-Agent: patchwork/<version> (<os>/<arch>)` header and release channel (`stable` or `prerelease`) — never a machine ID, IP-linked identifier, or installed package list.
+
+Passive update checks are automatically suppressed in `--offline`, `--json`, `--quiet`, `--bar`, and `CI=true` environments, and can be opted out at any time via `PATCHWORK_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1`, or `PATCHWORK_OFFLINE=1` (or routed directly to GitHub with `PATCHWORK_UPDATE_CHECK_URL=off`).
 
 ## Development
 

@@ -257,6 +257,7 @@ jobs:
           AZURE_TRUSTED_SIGNING_ACCOUNT: ${{ secrets.AZURE_TRUSTED_SIGNING_ACCOUNT || vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
           AZURE_TRUSTED_SIGNING_PROFILE: ${{ secrets.AZURE_TRUSTED_SIGNING_PROFILE || vars.AZURE_TRUSTED_SIGNING_PROFILE }}
           REQUIRE_WINDOWS_SIGNING: ${{ vars.REQUIRE_WINDOWS_SIGNING }}
+          PATCHWORK_UPDATE_CHECK_URL: ${{ vars.PATCHWORK_UPDATE_CHECK_URL }}
         run: |
           # Ensure all remote tags are fetched
           git fetch --tags --force
@@ -319,15 +320,20 @@ jobs:
           echo "Stamped winres RT_MANIFEST identity.version=$MANIFEST_VERSION"
           go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64,386 --product-version "$NEW_VERSION" --file-version "$NEW_VERSION"
           
+          LDFLAGS="-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG"
+          if [ -n "${PATCHWORK_UPDATE_CHECK_URL:-}" ]; then
+            LDFLAGS="$LDFLAGS -X github.com/karan-banwasi/patchwork/cmd.defaultUpdateCheckURL=$PATCHWORK_UPDATE_CHECK_URL"
+          fi
+
           # Cross-compile for Windows natively (amd64 and arm64) from Ubuntu
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw.exe .
-          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-arm64.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o pw.exe .
+          CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o pw-arm64.exe .
 
           # Cross-compile for macOS (Darwin arm64 and amd64) and Linux (amd64 and arm64)
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-darwin-arm64 .
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-darwin-amd64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-amd64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o pw-darwin-arm64 .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o pw-darwin-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$LDFLAGS" -o pw-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o pw-linux-arm64 .
 
           # Verify all 6 compiled binaries exist and are non-empty
           for bin in pw.exe pw-arm64.exe pw-darwin-arm64 pw-darwin-amd64 pw-linux-amd64 pw-linux-arm64; do
@@ -361,8 +367,16 @@ jobs:
           SHA_ARM64=$(sha256sum pw-arm64.exe | awk '{print toupper($1)}')
           SHA_X64_LOWER=$(printf '%s' "$SHA_X64" | tr '[:upper:]' '[:lower:]')
           SHA_ARM64_LOWER=$(printf '%s' "$SHA_ARM64" | tr '[:upper:]' '[:lower:]')
+          SHA_DARWIN_ARM64=$(sha256sum pw-darwin-arm64 | awk '{print tolower($1)}')
+          SHA_DARWIN_AMD64=$(sha256sum pw-darwin-amd64 | awk '{print tolower($1)}')
+          SHA_LINUX_ARM64=$(sha256sum pw-linux-arm64 | awk '{print tolower($1)}')
+          SHA_LINUX_AMD64=$(sha256sum pw-linux-amd64 | awk '{print tolower($1)}')
           echo "sha_x64=$SHA_X64_LOWER" >> "$GITHUB_OUTPUT"
           echo "sha_arm64=$SHA_ARM64_LOWER" >> "$GITHUB_OUTPUT"
+          echo "sha_darwin_arm64=$SHA_DARWIN_ARM64" >> "$GITHUB_OUTPUT"
+          echo "sha_darwin_amd64=$SHA_DARWIN_AMD64" >> "$GITHUB_OUTPUT"
+          echo "sha_linux_arm64=$SHA_LINUX_ARM64" >> "$GITHUB_OUTPUT"
+          echo "sha_linux_amd64=$SHA_LINUX_AMD64" >> "$GITHUB_OUTPUT"
 
           sed -e "s/PackageVersion: .*/PackageVersion: $NEW_VERSION/" \
               winget/KaranBanwasi.Patchwork.yaml > KaranBanwasi.Patchwork.yaml
@@ -457,17 +471,15 @@ jobs:
           NEW_TAG: ${{ steps.build_release.outputs.tag }}
           SHA_X64: ${{ steps.build_release.outputs.sha_x64 }}
           SHA_ARM64: ${{ steps.build_release.outputs.sha_arm64 }}
+          SHA_DARWIN_ARM64: ${{ steps.build_release.outputs.sha_darwin_arm64 }}
+          SHA_DARWIN_AMD64: ${{ steps.build_release.outputs.sha_darwin_amd64 }}
+          SHA_LINUX_ARM64: ${{ steps.build_release.outputs.sha_linux_arm64 }}
+          SHA_LINUX_AMD64: ${{ steps.build_release.outputs.sha_linux_amd64 }}
         run: |
           if [[ "$NEW_TAG" == *-* ]]; then
             echo "Pre-release tag $NEW_TAG; skipping manifest sync on main."
             exit 0
           fi
-
-          TARBALL_PATH="/tmp/patchwork-${NEW_TAG}.tar.gz"
-          curl --retry 5 --retry-delay 2 --retry-all-errors -fsSL \
-            "https://github.com/${GH_REPO}/archive/refs/tags/${NEW_TAG}.tar.gz" \
-            -o "$TARBALL_PATH"
-          TARBALL_SHA=$(sha256sum "$TARBALL_PATH" | awk '{print tolower($1)}')
 
           rm -rf /tmp/manifest-sync
           trap 'rm -rf /tmp/manifest-sync' EXIT
@@ -482,7 +494,10 @@ jobs:
             --tag "$NEW_TAG" \
             --sha-x64 "$SHA_X64" \
             --sha-arm64 "$SHA_ARM64" \
-            --tarball-sha "$TARBALL_SHA" \
+            --sha-darwin-arm64 "$SHA_DARWIN_ARM64" \
+            --sha-darwin-amd64 "$SHA_DARWIN_AMD64" \
+            --sha-linux-arm64 "$SHA_LINUX_ARM64" \
+            --sha-linux-amd64 "$SHA_LINUX_AMD64" \
             --repo "$GH_REPO" \
             --root .
 

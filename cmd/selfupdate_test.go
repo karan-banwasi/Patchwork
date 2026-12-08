@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1433,6 +1434,9 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 		t.Setenv("PATCHWORK_CONFIG", cfgFile)
 		t.Setenv("PATCHWORK_OFFLINE", "")
 		t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+		t.Setenv("DO_NOT_TRACK", "")
+		t.Setenv("CI", "")
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "")
 
 		var hits atomic.Int32
 		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1525,6 +1529,9 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 		t.Setenv("PATCHWORK_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 		t.Setenv("PATCHWORK_OFFLINE", "")
 		t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+		t.Setenv("DO_NOT_TRACK", "")
+		t.Setenv("CI", "")
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "")
 
 		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(ghRelease{TagName: "v1.9.0"})
@@ -1562,6 +1569,9 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 		t.Setenv("PATCHWORK_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 		t.Setenv("PATCHWORK_OFFLINE", "")
 		t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+		t.Setenv("DO_NOT_TRACK", "")
+		t.Setenv("CI", "")
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "")
 
 		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			select {
@@ -1686,6 +1696,30 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 				args: []string{"check"},
 			},
 			{
+				name: "DO_NOT_TRACK=1",
+				ver:  "v1.0.0",
+				env:  map[string]string{"DO_NOT_TRACK": "1"},
+				args: []string{"check"},
+			},
+			{
+				name: "DO_NOT_TRACK=true",
+				ver:  "v1.0.0",
+				env:  map[string]string{"DO_NOT_TRACK": "true"},
+				args: []string{"check"},
+			},
+			{
+				name: "CI=1",
+				ver:  "v1.0.0",
+				env:  map[string]string{"CI": "1"},
+				args: []string{"check"},
+			},
+			{
+				name: "CI=true",
+				ver:  "v1.0.0",
+				env:  map[string]string{"CI": "true"},
+				args: []string{"check"},
+			},
+			{
 				name: "self-update subcommand",
 				ver:  "v1.0.0",
 				args: []string{"self-update", "--check"},
@@ -1716,6 +1750,9 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Setenv("PATCHWORK_OFFLINE", "")
 				t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+				t.Setenv("DO_NOT_TRACK", "")
+				t.Setenv("CI", "")
+				t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "")
 				for k, v := range tc.env {
 					t.Setenv(k, v)
 				}
@@ -1753,6 +1790,9 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 			t.Run("cold_cache_"+tc.name, func(t *testing.T) {
 				t.Setenv("PATCHWORK_OFFLINE", "")
 				t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+				t.Setenv("DO_NOT_TRACK", "")
+				t.Setenv("CI", "")
+				t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "")
 				for k, v := range tc.env {
 					t.Setenv(k, v)
 				}
@@ -1917,6 +1957,9 @@ func TestSelfUpdate_MediumFixes(t *testing.T) {
 		t.Cleanup(func() { version = origVer })
 		t.Setenv("PATCHWORK_OFFLINE", "")
 		t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+		t.Setenv("DO_NOT_TRACK", "")
+		t.Setenv("CI", "")
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "")
 
 		for _, args := range [][]string{
 			{"config", "list"},
@@ -1932,6 +1975,286 @@ func TestSelfUpdate_MediumFixes(t *testing.T) {
 			if !shouldSuppressUpdateNotice(sub) {
 				t.Errorf("expected shouldSuppressUpdateNotice=true for %v", args)
 			}
+		}
+	})
+}
+
+func TestPassiveSelfUpdateNotice_Proxy(t *testing.T) {
+	setupMockCheckRegistry := func(t *testing.T) {
+		t.Helper()
+		reg := pm.NewRegistry(&mockCheckManager{name: "mockpm"})
+		registryOverride = reg
+		t.Cleanup(func() { registryOverride = nil })
+	}
+
+	clearSuppressionEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("PATCHWORK_OFFLINE", "")
+		t.Setenv("PATCHWORK_NO_UPDATE_CHECK", "")
+		t.Setenv("DO_NOT_TRACK", "")
+		t.Setenv("CI", "")
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "")
+	}
+
+	t.Run("routes through proxy with User-Agent, omits Authorization, caches 24h", func(t *testing.T) {
+		setupMockCheckRegistry(t)
+		clearSuppressionEnv(t)
+		t.Setenv("PATCHWORK_SELFUPDATE_CACHE", filepath.Join(t.TempDir(), "selfupdate-cache.json"))
+		t.Setenv("PATCHWORK_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+		t.Setenv("GH_TOKEN", "secret-should-not-go-to-proxy")
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "https://proxy.patchwork.test")
+
+		var proxyHits, githubHits atomic.Int32
+		var gotPath, gotChannel, gotUA, gotAuth string
+		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host == "proxy.patchwork.test" {
+				proxyHits.Add(1)
+				gotPath = r.URL.Path
+				gotChannel = r.URL.Query().Get("channel")
+				gotUA = r.Header.Get("User-Agent")
+				gotAuth = r.Header.Get("Authorization")
+				_ = json.NewEncoder(w).Encode(ghRelease{
+					TagName: "v2.5.0",
+					HTMLURL: "https://github.com/karan-banwasi/Patchwork/releases/tag/v2.5.0",
+				})
+				return
+			}
+			githubHits.Add(1)
+			http.Error(w, "should not call github directly", http.StatusInternalServerError)
+		}))
+
+		origBase := selfUpdateAPIBaseURL
+		origNoticeClient := selfUpdateNoticeClient
+		origVer := version
+		selfUpdateAPIBaseURL = "https://mock.github.test"
+		selfUpdateNoticeClient = client
+		version = "v1.2.3"
+		t.Cleanup(func() {
+			selfUpdateAPIBaseURL = origBase
+			selfUpdateNoticeClient = origNoticeClient
+			version = origVer
+		})
+
+		var out1, err1 bytes.Buffer
+		cmd1 := NewRootCmd()
+		cmd1.SetOut(&out1)
+		cmd1.SetErr(&err1)
+		cmd1.SetArgs([]string{"check"})
+		if err := cmd1.Execute(); err != nil {
+			t.Fatalf("check failed: %v", err)
+		}
+
+		if proxyHits.Load() != 1 || githubHits.Load() != 0 {
+			t.Fatalf("expected 1 proxy hit and 0 github hits, got proxy=%d github=%d", proxyHits.Load(), githubHits.Load())
+		}
+		if gotPath != "/v1/latest" || gotChannel != "stable" {
+			t.Errorf("unexpected proxy request path=%q channel=%q", gotPath, gotChannel)
+		}
+		wantUA := fmt.Sprintf("patchwork/v1.2.3 (%s/%s)", runtime.GOOS, runtime.GOARCH)
+		if gotUA != wantUA {
+			t.Errorf("User-Agent = %q, want %q", gotUA, wantUA)
+		}
+		if gotAuth != "" {
+			t.Errorf("expected empty Authorization header to proxy, got %q", gotAuth)
+		}
+		if !strings.Contains(err1.String(), "v1.2.3 -> v2.5.0") {
+			t.Errorf("expected update notice in stderr, got %q", err1.String())
+		}
+
+		// Second call within 24h must hit cache, not proxy
+		var out2, err2 bytes.Buffer
+		cmd2 := NewRootCmd()
+		cmd2.SetOut(&out2)
+		cmd2.SetErr(&err2)
+		cmd2.SetArgs([]string{"check"})
+		if err := cmd2.Execute(); err != nil {
+			t.Fatalf("second check failed: %v", err)
+		}
+		if proxyHits.Load() != 1 {
+			t.Errorf("expected 0 additional proxy requests within 24h, got %d", proxyHits.Load())
+		}
+		if !strings.Contains(err2.String(), "v1.2.3 -> v2.5.0") {
+			t.Errorf("expected cached notice in stderr, got %q", err2.String())
+		}
+	})
+
+	t.Run("routes prerelease channel to proxy when configured", func(t *testing.T) {
+		setupMockCheckRegistry(t)
+		clearSuppressionEnv(t)
+		t.Setenv("PATCHWORK_SELFUPDATE_CACHE", filepath.Join(t.TempDir(), "selfupdate-cache.json"))
+		cfgFile := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(cfgFile, []byte(`{"defaults":{"channel":"prerelease"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATCHWORK_CONFIG", cfgFile)
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "https://proxy.patchwork.test/v1/latest")
+
+		var gotChannel, gotPath string
+		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotChannel = r.URL.Query().Get("channel")
+			_ = json.NewEncoder(w).Encode(ghRelease{
+				TagName:    "v3.0.0-rc.1",
+				Prerelease: true,
+				HTMLURL:    "https://github.com/karan-banwasi/Patchwork/releases/tag/v3.0.0-rc.1",
+			})
+		}))
+
+		origBase := selfUpdateAPIBaseURL
+		origNoticeClient := selfUpdateNoticeClient
+		origVer := version
+		selfUpdateAPIBaseURL = "https://mock.github.test"
+		selfUpdateNoticeClient = client
+		version = "v2.0.0"
+		t.Cleanup(func() {
+			selfUpdateAPIBaseURL = origBase
+			selfUpdateNoticeClient = origNoticeClient
+			version = origVer
+		})
+
+		var out, errBuf bytes.Buffer
+		cmd := NewRootCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs([]string{"check"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("check failed: %v", err)
+		}
+		if gotPath != "/v1/latest" || gotChannel != "prerelease" {
+			t.Errorf("expected /v1/latest?channel=prerelease, got path=%q channel=%q", gotPath, gotChannel)
+		}
+		if !strings.Contains(errBuf.String(), "v2.0.0 -> v3.0.0-rc.1") {
+			t.Errorf("expected prerelease update notice, got %q", errBuf.String())
+		}
+	})
+
+	t.Run("falls back to GitHub when proxy fails, returns prerelease on stable, or URL is invalid", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			proxyURL string
+			handler  http.HandlerFunc
+		}{
+			{
+				name:     "proxy HTTP 500",
+				proxyURL: "https://proxy.patchwork.test",
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					http.Error(w, "upstream failure", http.StatusInternalServerError)
+				},
+			},
+			{
+				name:     "proxy returns prerelease on stable channel",
+				proxyURL: "https://proxy.patchwork.test",
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					_ = json.NewEncoder(w).Encode(ghRelease{
+						TagName:    "v9.9.9-beta.1",
+						Prerelease: true,
+					})
+				},
+			},
+			{
+				name:     "invalid proxy URL",
+				proxyURL: "ftp://invalid.proxy.test",
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					t.Errorf("unexpected HTTP request to invalid proxy URL")
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				setupMockCheckRegistry(t)
+				clearSuppressionEnv(t)
+				t.Setenv("PATCHWORK_SELFUPDATE_CACHE", filepath.Join(t.TempDir(), "selfupdate-cache.json"))
+				t.Setenv("PATCHWORK_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+				t.Setenv("PATCHWORK_UPDATE_CHECK_URL", tc.proxyURL)
+
+				var githubHits atomic.Int32
+				client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Host == "mock.github.test" {
+						githubHits.Add(1)
+						_ = json.NewEncoder(w).Encode(ghRelease{
+							TagName: "v2.4.0",
+							HTMLURL: "https://github.com/karan-banwasi/Patchwork/releases/tag/v2.4.0",
+						})
+						return
+					}
+					tc.handler(w, r)
+				}))
+
+				origBase := selfUpdateAPIBaseURL
+				origNoticeClient := selfUpdateNoticeClient
+				origVer := version
+				selfUpdateAPIBaseURL = "https://mock.github.test"
+				selfUpdateNoticeClient = client
+				version = "v1.0.0"
+				t.Cleanup(func() {
+					selfUpdateAPIBaseURL = origBase
+					selfUpdateNoticeClient = origNoticeClient
+					version = origVer
+				})
+
+				var out, errBuf bytes.Buffer
+				cmd := NewRootCmd()
+				cmd.SetOut(&out)
+				cmd.SetErr(&errBuf)
+				cmd.SetArgs([]string{"check"})
+				if err := cmd.Execute(); err != nil {
+					t.Fatalf("check failed: %v", err)
+				}
+				if githubHits.Load() != 1 {
+					t.Errorf("expected 1 GitHub fallback hit, got %d", githubHits.Load())
+				}
+				if !strings.Contains(errBuf.String(), "v1.0.0 -> v2.4.0") {
+					t.Errorf("expected fallback update notice, got %q", errBuf.String())
+				}
+			})
+		}
+	})
+
+	t.Run("PATCHWORK_UPDATE_CHECK_URL=off bypasses build-time default proxy", func(t *testing.T) {
+		setupMockCheckRegistry(t)
+		clearSuppressionEnv(t)
+		t.Setenv("PATCHWORK_SELFUPDATE_CACHE", filepath.Join(t.TempDir(), "selfupdate-cache.json"))
+		t.Setenv("PATCHWORK_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+		t.Setenv("PATCHWORK_UPDATE_CHECK_URL", "off")
+
+		var proxyHits, githubHits atomic.Int32
+		client := newTestGitHubClient(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Host == "proxy.patchwork.test" {
+				proxyHits.Add(1)
+				http.Error(w, "proxy should be bypassed", http.StatusInternalServerError)
+				return
+			}
+			githubHits.Add(1)
+			_ = json.NewEncoder(w).Encode(ghRelease{TagName: "v2.6.0"})
+		}))
+
+		origBase := selfUpdateAPIBaseURL
+		origNoticeClient := selfUpdateNoticeClient
+		origDefaultProxy := defaultUpdateCheckURL
+		origVer := version
+		selfUpdateAPIBaseURL = defaultGitHubAPI
+		selfUpdateNoticeClient = client
+		defaultUpdateCheckURL = "https://proxy.patchwork.test"
+		version = "v1.0.0"
+		t.Cleanup(func() {
+			selfUpdateAPIBaseURL = origBase
+			selfUpdateNoticeClient = origNoticeClient
+			defaultUpdateCheckURL = origDefaultProxy
+			version = origVer
+		})
+
+		var out, errBuf bytes.Buffer
+		cmd := NewRootCmd()
+		cmd.SetOut(&out)
+		cmd.SetErr(&errBuf)
+		cmd.SetArgs([]string{"check"})
+		if err := cmd.Execute(); err != nil {
+			t.Fatalf("check failed: %v", err)
+		}
+		if proxyHits.Load() != 0 || githubHits.Load() != 1 {
+			t.Fatalf("expected proxy bypassed (0 hits) and 1 github hit, got proxy=%d github=%d", proxyHits.Load(), githubHits.Load())
+		}
+		if !strings.Contains(errBuf.String(), "v1.0.0 -> v2.6.0") {
+			t.Errorf("expected notice from GitHub fallback, got %q", errBuf.String())
 		}
 	})
 }

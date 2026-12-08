@@ -1,0 +1,12 @@
+{
+  "name": "patchwork-update-proxy",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Lightweight caching update-check proxy and aggregate Analytics Engine counter for Patchwork",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  }
+}
