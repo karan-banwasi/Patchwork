@@ -12,6 +12,7 @@ on:
       - 'main.go'
       - 'cmd/**'
       - 'internal/**'
+      - 'tests/e2e/**'
       - '.github/workflows/nix.yml'
   pull_request:
     branches:
@@ -24,6 +25,7 @@ on:
       - 'main.go'
       - 'cmd/**'
       - 'internal/**'
+      - 'tests/e2e/**'
       - '.github/workflows/nix.yml'
   workflow_dispatch:
 
@@ -125,4 +127,6 @@ jobs:
 
       - name: Run CLI and Script Tests in Nix DevShell
         run: |
+          EXPECTED_VERSION=$(nix eval --raw .#default.version)
           nix develop --command sh -c 'PATCHWORK_CONFIG=/tmp/patchwork-nonexistent-config.json go test ./cmd/...'
+          nix develop --command sh -c "PATCHWORK_E2E_BIN=\"\$PWD/result/bin/pw\" PATCHWORK_E2E_EXPECTED_VERSION=\"v${EXPECTED_VERSION}\" PATCHWORK_E2E_SKIP_LIVE=1 go test -v -tags=e2e -timeout=2m ./tests/e2e/..."

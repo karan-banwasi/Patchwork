@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"runtime"
 
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
@@ -34,7 +35,7 @@ func newVersionCmd() *cobra.Command {
 					GoVersion:     runtime.Version(),
 				})
 			}
-			cmd.Printf("pw version %s (%s/%s, %s)\n", version, runtime.GOOS, runtime.GOARCH, runtime.Version())
+			fmt.Fprintf(cmd.OutOrStdout(), "pw version %s (%s/%s, %s)\n", version, runtime.GOOS, runtime.GOARCH, runtime.Version())
 			return nil
 		},
 	}

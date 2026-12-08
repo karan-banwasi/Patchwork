@@ -142,8 +142,71 @@ jobs:
         with:
           version: v2.15.0
 
+  e2e:
+    name: CLI E2E (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: 'go.mod'
+          check-latest: true
+
+      - name: Generate Windows Resources
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64,386 --product-version 0.0.0 --file-version 0.0.0
+
+      - name: Build pw binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw-e2e-bin"
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=v0.0.0-e2e" -o "$RUNNER_TEMP/pw-e2e-bin/pw" .
+          echo "$RUNNER_TEMP/pw-e2e-bin" >> "$GITHUB_PATH"
+
+      - name: Build pw binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binDir = Join-Path $env:RUNNER_TEMP "pw-e2e-bin"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          $env:CGO_ENABLED = "0"
+          go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=v0.0.0-e2e" -o (Join-Path $binDir "pw.exe") .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
+
+      - name: Run CLI E2E suite (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PATCHWORK_E2E_BIN: ${{ runner.temp }}/pw-e2e-bin/pw
+          PATCHWORK_E2E_EXPECTED_VERSION: v0.0.0-e2e
+        run: go test -v -tags=e2e -timeout=10m ./tests/e2e/...
+
+      - name: Run CLI E2E suite (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PATCHWORK_E2E_BIN: ${{ runner.temp }}\pw-e2e-bin\pw.exe
+          PATCHWORK_E2E_EXPECTED_VERSION: v0.0.0-e2e
+        run: go test -v -tags=e2e -timeout=10m ./tests/e2e/...
+
   release:
-    needs: [test, lint]
+    needs: [test, lint, e2e]
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
@@ -265,6 +328,17 @@ jobs:
           CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-darwin-amd64 .
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-amd64 .
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/karan-banwasi/patchwork/cmd.version=$NEW_TAG" -o pw-linux-arm64 .
+
+          # Verify all 6 compiled binaries exist and are non-empty
+          for bin in pw.exe pw-arm64.exe pw-darwin-arm64 pw-darwin-amd64 pw-linux-amd64 pw-linux-arm64; do
+            test -s "$bin" || { echo "Missing or empty release binary: $bin" >&2; exit 1; }
+          done
+
+          # Run deterministic CLI E2E verification against the compiled Linux release binary
+          PATCHWORK_E2E_BIN="$PWD/pw-linux-amd64" \
+          PATCHWORK_E2E_EXPECTED_VERSION="$NEW_TAG" \
+          PATCHWORK_E2E_SKIP_LIVE=1 \
+          go test -v -tags=e2e -timeout=2m ./tests/e2e/...
           
           # ---------------------------------------------------------------------------------
           # Authenticode Code Signing Step (Azure Trusted Signing via Jsign)
