@@ -50,7 +50,7 @@
               ];
             };
 
-            vendorHash = "sha256-senbhCHNhX66J00p6JzZjY4Hk6N3neGELRGwpDfhCGI=";
+            vendorHash = "sha256-AsKLdp/KNc8/kXHMZ8ETqweQpGcGTqFYPniigcGcgHM=";
 
             subPackages = [ "cmd/pw" ];
 
