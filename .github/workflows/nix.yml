@@ -13,6 +13,7 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'tests/e2e/**'
+      - 'scripts/sync-nix-vendor-hash.sh'
       - '.github/workflows/nix.yml'
   pull_request:
     branches:
@@ -26,6 +27,7 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'tests/e2e/**'
+      - 'scripts/sync-nix-vendor-hash.sh'
       - '.github/workflows/nix.yml'
   workflow_dispatch:
 
@@ -130,3 +132,10 @@ jobs:
           EXPECTED_VERSION=$(nix eval --raw .#default.version)
           nix develop --command sh -c 'PATCHWORK_CONFIG=/tmp/patchwork-nonexistent-config.json go test ./cmd/...'
           nix develop --command sh -c "PATCHWORK_E2E_BIN=\"\$PWD/result/bin/pw\" PATCHWORK_E2E_EXPECTED_VERSION=\"v${EXPECTED_VERSION}\" PATCHWORK_E2E_SKIP_LIVE=1 go test -v -tags=e2e -timeout=2m ./tests/e2e/..."
+
+      - name: Compute Expected Nix vendorHash on Failure
+        if: failure() && github.event_name == 'pull_request' && matrix.os == 'ubuntu-latest'
+        continue-on-error: true
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: bash ./scripts/sync-nix-vendor-hash.sh --summary
