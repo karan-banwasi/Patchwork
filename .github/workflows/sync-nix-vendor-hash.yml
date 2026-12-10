@@ -1,0 +1,147 @@
+name: Sync Nix vendorHash
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        type: string
+        required: false
+        description: 'Pull request number to update (same-repo branch)'
+      branch:
+        type: string
+        required: false
+        description: 'Branch name to update (used when pr_number is empty)'
+      dry_run:
+        type: boolean
+        required: false
+        default: false
+        description: 'Compute and report expected vendorHash without pushing'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-nix-vendor-hash-${{ inputs.pr_number || inputs.branch || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync Nix vendorHash
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Checkout Trusted Workflow Scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve Target Branch
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          INPUT_BRANCH: ${{ inputs.branch }}
+        run: |
+          PR_NUMBER_CLEAN="${PR_NUMBER//[[:space:]]/}"
+          INPUT_BRANCH_CLEAN="${INPUT_BRANCH}"
+          TARGET_BRANCH=""
+
+          if [ -n "$PR_NUMBER_CLEAN" ]; then
+            if ! printf '%s' "$PR_NUMBER_CLEAN" | grep -Eq '^[0-9]+$'; then
+              echo "Error: pr_number must be numeric, got '$PR_NUMBER'." >&2
+              exit 1
+            fi
+            PR_JSON=$(gh pr view "$PR_NUMBER_CLEAN" --repo "$GH_REPO" --json state,headRefName,isCrossRepository)
+            PR_STATE=$(printf '%s' "$PR_JSON" | jq -r '.state')
+            IS_CROSS_REPO=$(printf '%s' "$PR_JSON" | jq -r '.isCrossRepository')
+            TARGET_BRANCH=$(printf '%s' "$PR_JSON" | jq -r '.headRefName')
+            if [ "$PR_STATE" != "OPEN" ]; then
+              echo "Error: PR #$PR_NUMBER_CLEAN is not OPEN (state=$PR_STATE)." >&2
+              exit 1
+            fi
+            if [ "$IS_CROSS_REPO" = "true" ]; then
+              echo "Error: PR #$PR_NUMBER_CLEAN is from a fork and cannot be updated directly." >&2
+              exit 1
+            fi
+          elif [ -n "$INPUT_BRANCH_CLEAN" ]; then
+            if printf '%s' "$INPUT_BRANCH_CLEAN" | grep -Eq '(^-|^refs/|[[:space:]]|\.\.|[~^:?*\\]|\[|\])' || ! git check-ref-format "refs/heads/${INPUT_BRANCH_CLEAN}" >/dev/null 2>&1; then
+              echo "Error: invalid branch name '$INPUT_BRANCH_CLEAN'." >&2
+              exit 1
+            fi
+            TARGET_BRANCH="$INPUT_BRANCH_CLEAN"
+            PR_NUMBER_CLEAN=""
+          else
+            echo "Error: either pr_number or branch input must be provided." >&2
+            exit 1
+          fi
+
+          if [ -z "$TARGET_BRANCH" ] || [ "$TARGET_BRANCH" = "main" ] || [ "$TARGET_BRANCH" = "master" ]; then
+            echo "Error: refusing to push directly to protected branch '$TARGET_BRANCH'." >&2
+            exit 1
+          fi
+
+          echo "Resolved target branch: $TARGET_BRANCH"
+          echo "branch=$TARGET_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER_CLEAN" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Target Branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.resolve.outputs.branch }}
+          path: target-branch
+          persist-credentials: false
+
+      - name: Install Determinate Nix
+        uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
+
+      - name: Setup Magic Nix Cache
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-flakehub: false
+          use-gha-cache: true
+
+      - name: Compute and Update Nix vendorHash
+        id: sync_hash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PR_NUMBER: ${{ steps.resolve.outputs.pr_number }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            bash ./scripts/sync-nix-vendor-hash.sh --root target-branch --summary --github-output
+          else
+            bash ./scripts/sync-nix-vendor-hash.sh --root target-branch --write --verify --summary --github-output
+          fi
+
+      - name: Commit and Push Updated flake.nix
+        if: (!inputs.dry_run) && steps.sync_hash.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.NIX_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          USING_CUSTOM_TOKEN: ${{ secrets.NIX_SYNC_TOKEN != '' }}
+          TARGET_BRANCH: ${{ steps.resolve.outputs.branch }}
+          EXPECTED_HASH: ${{ steps.sync_hash.outputs.expected_hash }}
+        run: |
+          CHANGED_FILES=$(git -C target-branch diff --name-only)
+          if [ "$CHANGED_FILES" != "flake.nix" ]; then
+            echo "Error: expected only flake.nix to be modified, got: $CHANGED_FILES" >&2
+            exit 1
+          fi
+
+          gh auth setup-git --hostname github.com
+          git -C target-branch config user.name "github-actions[bot]"
+          git -C target-branch config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C target-branch add flake.nix
+          git -C target-branch commit -m "chore(nix): sync vendorHash in flake.nix"
+          COMMIT_SHA=$(git -C target-branch rev-parse HEAD)
+          git -C target-branch push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+
+          {
+            echo "Pushed commit \`${COMMIT_SHA}\` to \`${TARGET_BRANCH}\` with \`vendorHash = \"${EXPECTED_HASH}\"\`."
+            echo ""
+            if [ "$USING_CUSTOM_TOKEN" != "true" ]; then
+              echo "> **Note:** Pushed with the default \`GITHUB_TOKEN\`, so GitHub Actions does not automatically trigger new workflows on this commit. Re-run failed workflows (or close/reopen the PR) or configure \`NIX_SYNC_TOKEN\` to trigger CI automatically."
+              echo ""
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
