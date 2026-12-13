@@ -11,34 +11,38 @@ A minimal, zero-dependency Cloudflare Worker that fronts Patchwork's passive 24-
 
 ## Setup & Deployment
 
+> **Setting up from another device?** Follow the step-by-step automated runbook in [SETUP.md](SETUP.md).
+
 1. **Run unit tests locally** (Node 20+):
    ```bash
    cd workers/update-proxy
    npm test
    ```
 
-2. **Deploy to Cloudflare Workers**:
+2. **Automated setup & deploy (recommended):**
+   ```bash
+   # Preview actions without making changes
+   npm run setup -- --dry-run --skip-smoke-test
+
+   # Deploy (interactive Wrangler login if needed, generate DAILY_SALT_SECRET, smoke-test, set GitHub variable)
+   npm run setup -- --domain updates.yourdomain.com --set-gh-var
+   ```
+   See [SETUP.md](SETUP.md) for all flags (`--github-token-env`, `--workers.dev` without `--domain`, `--rotate-salt`) and one-time Cloudflare Dashboard prerequisites.
+
+3. **Manual deployment (alternative):**
    ```bash
    npx wrangler login
    npx wrangler deploy
+   npx wrangler secret put DAILY_SALT_SECRET
+   npx wrangler secret put GITHUB_TOKEN   # optional read-only GitHub PAT
    ```
-   Note the deployed URL (for example, `https://patchwork-update-proxy.<subdomain>.workers.dev` or a custom route like `https://updates.yourdomain.com`).
-
-3. **Optional secrets** (recommended):
-   - Add a read-only GitHub token (`public_repo` or no scopes for public repos) so cache refreshes never hit GitHub's 60 req/hr limit:
-     ```bash
-     npx wrangler secret put GITHUB_TOKEN
-     ```
-   - Add a random secret to enable daily-rotating DAU estimation:
-     ```bash
-     npx wrangler secret put DAILY_SALT_SECRET
-     ```
-
-4. **Enable in Patchwork release builds**:
-   In your GitHub repository **Settings → Secrets and variables → Actions → Variables**, create:
-   - `PATCHWORK_UPDATE_CHECK_URL` = `https://your-worker-url`
-
+   Then set GitHub repository variable `PATCHWORK_UPDATE_CHECK_URL` = `https://your-worker-url` under **Settings → Secrets and variables → Actions → Variables**.
    `.github/workflows/release.yml` automatically injects this URL into official release binaries via `-ldflags`. If omitted, `pw` queries `api.github.com` directly, and if the proxy ever errors, `pw` falls back to `api.github.com` automatically.
+
+4. **Query metrics from any machine:**
+   ```bash
+   CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... npm run metrics -- --days 30
+   ```
 
 ## Analytics Engine SQL Queries
 
