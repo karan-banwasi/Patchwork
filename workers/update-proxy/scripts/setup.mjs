@@ -317,9 +317,9 @@ export async function runSetup(opts) {
 
   console.log("1/6 Running Worker unit tests...");
   if (opts.dryRun) {
-    console.log("[dry-run] Would run: node --test test");
+    console.log("[dry-run] Would run: node --test");
   } else {
-    const testRes = runProcess(process.execPath, ["--test", "test"], {
+    const testRes = runProcess(process.execPath, ["--test"], {
       cwd: workerDir,
       inherit: true,
     });

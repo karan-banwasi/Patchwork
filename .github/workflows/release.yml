@@ -85,7 +85,7 @@ jobs:
 
       - name: Run update-proxy worker tests
         working-directory: workers/update-proxy
-        run: node --test test
+        run: node --test
 
       - name: Upload coverage profile
         if: matrix.os == 'ubuntu-latest'

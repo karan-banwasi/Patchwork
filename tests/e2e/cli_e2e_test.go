@@ -134,7 +134,8 @@ func buildChildEnv(env *testEnv, extraEnv map[string]string) []string {
 		if !ok {
 			continue
 		}
-		if strings.HasPrefix(strings.ToUpper(k), "PATCHWORK_") {
+		upper := strings.ToUpper(k)
+		if strings.HasPrefix(upper, "PATCHWORK_") || upper == "CI" || upper == "DO_NOT_TRACK" {
 			continue
 		}
 		if strings.EqualFold(k, "PATH") {
@@ -798,6 +799,16 @@ func TestCLI_PassiveUpdateNotice(t *testing.T) {
 	}
 	if !strings.Contains(stderrNotice, "v99.99.99") || !strings.Contains(stderrNotice, "pw self-update") {
 		t.Errorf("expected passive update notice on stderr, got:\n%s", stderrNotice)
+	}
+
+	for _, optOut := range []map[string]string{{"CI": "true"}, {"DO_NOT_TRACK": "1"}} {
+		_, optOutErr, optOutCode := runPW(t, env, optOut, "", "pinned")
+		if optOutCode != 0 {
+			t.Fatalf("expected pw pinned with %v to exit 0, got %d (stderr: %s)", optOut, optOutCode, optOutErr)
+		}
+		if strings.Contains(optOutErr, "v99.99.99") {
+			t.Errorf("expected passive notice suppressed with %v, got stderr=%q", optOut, optOutErr)
+		}
 	}
 
 	jsonOut, jsonErr, jsonCode := runPW(t, env, nil, "", "pinned", "--json")

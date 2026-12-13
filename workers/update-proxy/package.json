@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Lightweight caching update-check proxy and aggregate Analytics Engine counter for Patchwork",
   "scripts": {
-    "test": "node --test test",
+    "test": "node --test",
     "dev": "npx wrangler dev",
     "deploy": "npx wrangler deploy",
     "setup": "node scripts/setup.mjs",

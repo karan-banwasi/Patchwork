@@ -68,7 +68,7 @@ npm run setup -- --set-gh-var
 ```
 
 ### What `npm run setup` does automatically
-1. Runs the Worker unit test suite (`node --test test`).
+1. Runs the Worker unit test suite (`node --test`).
 2. Checks `wrangler whoami` and runs `wrangler login` interactively if needed (unless `--skip-login` or `CLOUDFLARE_API_TOKEN` is used).
 3. If `--domain` is provided, updates [`wrangler.toml`](wrangler.toml) with the `[[routes]]` custom-domain block.
 4. Deploys the Worker and binds the `patchwork_update_checks` Analytics Engine dataset.
