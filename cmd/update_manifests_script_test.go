@@ -23,19 +23,98 @@ func runUpdateManifestsScript(t *testing.T, bashPath string, args ...string) (st
 	return string(out), err
 }
 
+func copyManifestFixtures(t *testing.T) string {
+	t.Helper()
+	tmpRoot := t.TempDir()
+	relFiles := []string{
+		filepath.Join("Formula", "pw.rb"),
+		filepath.Join("bucket", "pw.json"),
+		filepath.Join("winget", "KaranBanwasi.Patchwork.yaml"),
+		filepath.Join("winget", "KaranBanwasi.Patchwork.installer.yaml"),
+		filepath.Join("winget", "KaranBanwasi.Patchwork.locale.en-US.yaml"),
+		"flake.nix",
+	}
+	for _, rel := range relFiles {
+		src := filepath.Join("..", rel)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatalf("failed to read %s: %v", src, err)
+		}
+		dst := filepath.Join(tmpRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			t.Fatalf("failed to create directory for %s: %v", dst, err)
+		}
+		if err := os.WriteFile(dst, data, 0644); err != nil {
+			t.Fatalf("failed to write %s: %v", dst, err)
+		}
+	}
+	return tmpRoot
+}
+
+func assertUpdatedFormula(t *testing.T, tmpRoot, version, tag, shaDarwinArm64, shaDarwinAmd64, shaLinuxArm64, shaLinuxAmd64 string) {
+	t.Helper()
+	formulaBytes, err := os.ReadFile(filepath.Join(tmpRoot, "Formula", "pw.rb"))
+	if err != nil {
+		t.Fatalf("failed to read updated Formula/pw.rb: %v", err)
+	}
+	if bytes.HasPrefix(formulaBytes, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("Formula/pw.rb unexpectedly has a UTF-8 BOM")
+	}
+	if bytes.Contains(formulaBytes, []byte("\r\n")) {
+		t.Fatalf("Formula/pw.rb unexpectedly contains CRLF line endings")
+	}
+	formulaText := string(formulaBytes)
+	wantFragments := []string{
+		`version "` + version + `"`,
+		`url "https://github.com/karan-banwasi/Patchwork/releases/download/` + tag + `/pw-darwin-arm64", using: :nounzip`,
+		`sha256 "` + strings.ToLower(shaDarwinArm64) + `"`,
+		`url "https://github.com/karan-banwasi/Patchwork/releases/download/` + tag + `/pw-darwin-amd64", using: :nounzip`,
+		`sha256 "` + strings.ToLower(shaDarwinAmd64) + `"`,
+		`url "https://github.com/karan-banwasi/Patchwork/releases/download/` + tag + `/pw-linux-arm64", using: :nounzip`,
+		`sha256 "` + strings.ToLower(shaLinuxArm64) + `"`,
+		`url "https://github.com/karan-banwasi/Patchwork/releases/download/` + tag + `/pw-linux-amd64", using: :nounzip`,
+		`sha256 "` + strings.ToLower(shaLinuxAmd64) + `"`,
+		`url "https://github.com/karan-banwasi/Patchwork.git", branch: "main"`,
+	}
+	for _, want := range wantFragments {
+		if !strings.Contains(formulaText, want) {
+			t.Fatalf("Formula/pw.rb missing expected fragment %q, got:\n%s", want, formulaText)
+		}
+	}
+}
+
 func TestUpdateManifestsScript(t *testing.T) {
 	bashPath := findWorkingBash(t)
 
 	const (
-		shaX64     = "AaBbCcDdEeFf00112233445566778899AaBbCcDdEeFf00112233445566778899"
-		shaArm64   = "11223344556677889900aabbccddeeff11223344556677889900AABBCCDDEEFF"
-		tarballSHA = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
+		shaX64         = "AaBbCcDdEeFf00112233445566778899AaBbCcDdEeFf00112233445566778899"
+		shaArm64       = "11223344556677889900aabbccddeeff11223344556677889900AABBCCDDEEFF"
+		shaDarwinArm64 = "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
+		shaDarwinAmd64 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+		shaLinuxArm64  = "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210"
+		shaLinuxAmd64  = "99887766554433221100FFEEDDCCBBAA99887766554433221100FFEEDDCCBBAA"
 	)
 
 	t.Run("rejects missing required arguments", func(t *testing.T) {
 		out, err := runUpdateManifestsScript(t, bashPath)
 		if err == nil {
 			t.Fatalf("expected non-zero exit when required arguments are missing, got output:\n%s", out)
+		}
+	})
+
+	t.Run("rejects missing platform sha256", func(t *testing.T) {
+		out, err := runUpdateManifestsScript(
+			t,
+			bashPath,
+			"--version", "9.8.7",
+			"--sha-x64", shaX64,
+			"--sha-arm64", shaArm64,
+		)
+		if err == nil {
+			t.Fatalf("expected non-zero exit when darwin/linux sha256 flags are omitted, got output:\n%s", out)
+		}
+		if !strings.Contains(strings.ToLower(out), "sha") {
+			t.Fatalf("expected sha validation error, got:\n%s", out)
 		}
 	})
 
@@ -46,7 +125,10 @@ func TestUpdateManifestsScript(t *testing.T) {
 			"--version", "9.8.7",
 			"--sha-x64", "not-a-sha",
 			"--sha-arm64", shaArm64,
-			"--tarball-sha", tarballSHA,
+			"--sha-darwin-arm64", shaDarwinArm64,
+			"--sha-darwin-amd64", shaDarwinAmd64,
+			"--sha-linux-arm64", shaLinuxArm64,
+			"--sha-linux-amd64", shaLinuxAmd64,
 		)
 		if err == nil {
 			t.Fatalf("expected non-zero exit for invalid sha256 checksum, got output:\n%s", out)
@@ -57,29 +139,7 @@ func TestUpdateManifestsScript(t *testing.T) {
 	})
 
 	t.Run("updates Formula, Scoop bucket, Winget manifests, and Nix flake cleanly", func(t *testing.T) {
-		tmpRoot := t.TempDir()
-		relFiles := []string{
-			filepath.Join("Formula", "pw.rb"),
-			filepath.Join("bucket", "pw.json"),
-			filepath.Join("winget", "KaranBanwasi.Patchwork.yaml"),
-			filepath.Join("winget", "KaranBanwasi.Patchwork.installer.yaml"),
-			filepath.Join("winget", "KaranBanwasi.Patchwork.locale.en-US.yaml"),
-			"flake.nix",
-		}
-		for _, rel := range relFiles {
-			src := filepath.Join("..", rel)
-			data, err := os.ReadFile(src)
-			if err != nil {
-				t.Fatalf("failed to read %s: %v", src, err)
-			}
-			dst := filepath.Join(tmpRoot, rel)
-			if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
-				t.Fatalf("failed to create directory for %s: %v", dst, err)
-			}
-			if err := os.WriteFile(dst, data, 0644); err != nil {
-				t.Fatalf("failed to write %s: %v", dst, err)
-			}
-		}
+		tmpRoot := copyManifestFixtures(t)
 
 		out, err := runUpdateManifestsScript(
 			t,
@@ -88,7 +148,10 @@ func TestUpdateManifestsScript(t *testing.T) {
 			"--tag", "v9.8.7",
 			"--sha-x64", shaX64,
 			"--sha-arm64", shaArm64,
-			"--tarball-sha", tarballSHA,
+			"--sha-darwin-arm64", shaDarwinArm64,
+			"--sha-darwin-amd64", shaDarwinAmd64,
+			"--sha-linux-arm64", shaLinuxArm64,
+			"--sha-linux-amd64", shaLinuxAmd64,
 			"--repo", "karan-banwasi/Patchwork",
 			"--root", filepath.ToSlash(tmpRoot),
 		)
@@ -96,17 +159,7 @@ func TestUpdateManifestsScript(t *testing.T) {
 			t.Fatalf("expected update-manifests.sh to succeed, got %v:\n%s", err, out)
 		}
 
-		formulaBytes, err := os.ReadFile(filepath.Join(tmpRoot, "Formula", "pw.rb"))
-		if err != nil {
-			t.Fatalf("failed to read updated Formula/pw.rb: %v", err)
-		}
-		formulaText := string(formulaBytes)
-		if !strings.Contains(formulaText, "https://github.com/karan-banwasi/Patchwork/archive/refs/tags/v9.8.7.tar.gz") {
-			t.Fatalf("Formula/pw.rb missing expected tarball URL, got:\n%s", formulaText)
-		}
-		if !strings.Contains(formulaText, strings.ToLower(tarballSHA)) {
-			t.Fatalf("Formula/pw.rb missing lowercase tarball sha256, got:\n%s", formulaText)
-		}
+		assertUpdatedFormula(t, tmpRoot, "9.8.7", "v9.8.7", shaDarwinArm64, shaDarwinAmd64, shaLinuxArm64, shaLinuxAmd64)
 
 		scoopBytes, err := os.ReadFile(filepath.Join(tmpRoot, "bucket", "pw.json"))
 		if err != nil {
@@ -203,5 +256,37 @@ func TestUpdateManifestsScript(t *testing.T) {
 		if strings.Contains(flakeText, `version = "0.3.3";`) {
 			t.Fatalf("flake.nix still contains old version = \"0.3.3\";, got:\n%s", flakeText)
 		}
+	})
+
+	t.Run("populates all 6 platform shas from --sha256sums with explicit override precedence", func(t *testing.T) {
+		tmpRoot := copyManifestFixtures(t)
+		sumsFile := filepath.Join(t.TempDir(), "SHA256SUMS")
+		sumsContent := strings.Join([]string{
+			"# Release checksums",
+			shaX64 + " *./pw.exe",
+			shaArm64 + "  pw-arm64.exe",
+			shaDarwinArm64 + "  pw-darwin-arm64",
+			shaDarwinAmd64 + "  pw-darwin-amd64",
+			shaLinuxArm64 + "  pw-linux-arm64",
+			"0000000000000000000000000000000000000000000000000000000000000000  pw-linux-amd64",
+		}, "\n") + "\n"
+		if err := os.WriteFile(sumsFile, []byte(sumsContent), 0644); err != nil {
+			t.Fatalf("failed to write SHA256SUMS: %v", err)
+		}
+
+		out, err := runUpdateManifestsScript(
+			t,
+			bashPath,
+			"--version", "9.8.8",
+			"--sha256sums", filepath.ToSlash(sumsFile),
+			"--sha-linux-amd64", shaLinuxAmd64,
+			"--repo", "karan-banwasi/Patchwork",
+			"--root", filepath.ToSlash(tmpRoot),
+		)
+		if err != nil {
+			t.Fatalf("expected update-manifests.sh with --sha256sums to succeed, got %v:\n%s", err, out)
+		}
+
+		assertUpdatedFormula(t, tmpRoot, "9.8.8", "v9.8.8", shaDarwinArm64, shaDarwinAmd64, shaLinuxArm64, shaLinuxAmd64)
 	})
 }

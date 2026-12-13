@@ -66,7 +66,7 @@ func copyRepoFlakeForTest(t *testing.T) (rootDir string, origBytes []byte, curre
 
 func TestSyncNixVendorHashScript(t *testing.T) {
 	bashPath := findWorkingBash(t)
-	const newHash = "sha256-AsKLdp/KNc8/kXHMZ8ETqweQpGcGTqFYPniigcGcgHM="
+	const newHash = "sha256-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB="
 	const placeholderHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
 
 	t.Run("rejects missing flake.nix", func(t *testing.T) {

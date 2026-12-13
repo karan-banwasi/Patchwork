@@ -1,0 +1,15 @@
+name = "patchwork-update-proxy"
+main = "src/index.js"
+compatibility_date = "2025-12-01"
+
+[vars]
+GITHUB_REPO = "karan-banwasi/Patchwork"
+CACHE_TTL_SECONDS = "600"
+
+[[analytics_engine_datasets]]
+binding = "INSTALL_METRICS"
+dataset = "patchwork_update_checks"
+
+# Optional secrets (configure via `npx wrangler secret put <NAME>`):
+# - GITHUB_TOKEN: GitHub PAT (public_repo / read-only) to avoid unauthenticated API rate limits on cache refresh.
+# - DAILY_SALT_SECRET: Random secret used to derive daily-rotating HMAC hashes for aggregate DAU estimation (no raw IPs stored).

@@ -3,19 +3,24 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: update-manifests.sh --version <ver> --sha-x64 <sha256> --sha-arm64 <sha256> --tarball-sha <sha256> [options]
+Usage: update-manifests.sh --version <ver> (--sha256sums <file> | --sha-x64 <sha256> --sha-arm64 <sha256> --sha-darwin-arm64 <sha256> --sha-darwin-amd64 <sha256> --sha-linux-arm64 <sha256> --sha-linux-amd64 <sha256>) [options]
 
 Required:
-  --version <ver>       Package version (e.g. 0.3.1)
-  --sha-x64 <sha256>    64-bit Windows binary SHA-256 hex digest
-  --sha-arm64 <sha256>  ARM64 Windows binary SHA-256 hex digest
-  --tarball-sha <sha>   Source tarball SHA-256 hex digest
+  --version <ver>            Package version (e.g. 0.4.0)
+  --sha256sums <file>        Path to SHA256SUMS file used to populate any unset --sha-* values
+  --sha-x64 <sha256>         64-bit Windows binary (pw.exe) SHA-256 hex digest
+  --sha-arm64 <sha256>       ARM64 Windows binary (pw-arm64.exe) SHA-256 hex digest
+  --sha-darwin-arm64 <sha>   macOS ARM64 binary (pw-darwin-arm64) SHA-256 hex digest
+  --sha-darwin-amd64 <sha>   macOS AMD64 binary (pw-darwin-amd64) SHA-256 hex digest
+  --sha-linux-arm64 <sha>    Linux ARM64 binary (pw-linux-arm64) SHA-256 hex digest
+  --sha-linux-amd64 <sha>    Linux AMD64 binary (pw-linux-amd64) SHA-256 hex digest
 
 Optional:
-  --tag <tag>           Release git tag (default: v<version>)
-  --repo <owner/repo>   GitHub repository slug (default: karan-banwasi/Patchwork)
-  --root <dir>          Repository root containing Formula/, bucket/, winget/, flake.nix (default: .)
-  -h, --help            Show this help message
+  --tag <tag>                Release git tag (default: v<version>)
+  --repo <owner/repo>        GitHub repository slug (default: karan-banwasi/Patchwork)
+  --root <dir>               Repository root containing Formula/, bucket/, winget/, flake.nix (default: .)
+  --tarball-sha <sha>        Deprecated; accepted for compatibility and validated if provided
+  -h, --help                 Show this help message
 EOF
 }
 
@@ -23,6 +28,11 @@ VERSION=""
 TAG=""
 SHA_X64=""
 SHA_ARM64=""
+SHA_DARWIN_ARM64=""
+SHA_DARWIN_AMD64=""
+SHA_LINUX_ARM64=""
+SHA_LINUX_AMD64=""
+SHA256SUMS_FILE=""
 TARBALL_SHA=""
 REPO="karan-banwasi/Patchwork"
 ROOT="."
@@ -47,6 +57,31 @@ while [ "$#" -gt 0 ]; do
     --sha-arm64)
       [ "$#" -ge 2 ] || { echo "Error: --sha-arm64 requires a value." >&2; exit 1; }
       SHA_ARM64="$2"
+      shift 2
+      ;;
+    --sha-darwin-arm64)
+      [ "$#" -ge 2 ] || { echo "Error: --sha-darwin-arm64 requires a value." >&2; exit 1; }
+      SHA_DARWIN_ARM64="$2"
+      shift 2
+      ;;
+    --sha-darwin-amd64)
+      [ "$#" -ge 2 ] || { echo "Error: --sha-darwin-amd64 requires a value." >&2; exit 1; }
+      SHA_DARWIN_AMD64="$2"
+      shift 2
+      ;;
+    --sha-linux-arm64)
+      [ "$#" -ge 2 ] || { echo "Error: --sha-linux-arm64 requires a value." >&2; exit 1; }
+      SHA_LINUX_ARM64="$2"
+      shift 2
+      ;;
+    --sha-linux-amd64)
+      [ "$#" -ge 2 ] || { echo "Error: --sha-linux-amd64 requires a value." >&2; exit 1; }
+      SHA_LINUX_AMD64="$2"
+      shift 2
+      ;;
+    --sha256sums)
+      [ "$#" -ge 2 ] || { echo "Error: --sha256sums requires a value." >&2; exit 1; }
+      SHA256SUMS_FILE="$2"
       shift 2
       ;;
     --tarball-sha)
@@ -116,9 +151,56 @@ validate_sha256() {
   fi
 }
 
+if [ -n "$SHA256SUMS_FILE" ]; then
+  if [ ! -f "$SHA256SUMS_FILE" ]; then
+    echo "Error: SHA256SUMS file '$SHA256SUMS_FILE' does not exist." >&2
+    exit 1
+  fi
+  while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+    line="${raw_line%$'\r'}"
+    case "$line" in
+      ""|\#*)
+        continue
+        ;;
+    esac
+    if [[ "$line" =~ ^([0-9a-fA-F]{64})[[:space:]]+\*?(\./|\.\\)?(.+)$ ]]; then
+      sum_hash="${BASH_REMATCH[1]}"
+      sum_name="${BASH_REMATCH[3]}"
+      sum_name="${sum_name##*/}"
+      sum_name="${sum_name##*\\}"
+      case "$sum_name" in
+        pw.exe)
+          [ -n "$SHA_X64" ] || SHA_X64="$sum_hash"
+          ;;
+        pw-arm64.exe)
+          [ -n "$SHA_ARM64" ] || SHA_ARM64="$sum_hash"
+          ;;
+        pw-darwin-arm64)
+          [ -n "$SHA_DARWIN_ARM64" ] || SHA_DARWIN_ARM64="$sum_hash"
+          ;;
+        pw-darwin-amd64)
+          [ -n "$SHA_DARWIN_AMD64" ] || SHA_DARWIN_AMD64="$sum_hash"
+          ;;
+        pw-linux-arm64)
+          [ -n "$SHA_LINUX_ARM64" ] || SHA_LINUX_ARM64="$sum_hash"
+          ;;
+        pw-linux-amd64)
+          [ -n "$SHA_LINUX_AMD64" ] || SHA_LINUX_AMD64="$sum_hash"
+          ;;
+      esac
+    fi
+  done < "$SHA256SUMS_FILE"
+fi
+
 validate_sha256 "--sha-x64" "$SHA_X64"
 validate_sha256 "--sha-arm64" "$SHA_ARM64"
-validate_sha256 "--tarball-sha" "$TARBALL_SHA"
+validate_sha256 "--sha-darwin-arm64" "$SHA_DARWIN_ARM64"
+validate_sha256 "--sha-darwin-amd64" "$SHA_DARWIN_AMD64"
+validate_sha256 "--sha-linux-arm64" "$SHA_LINUX_ARM64"
+validate_sha256 "--sha-linux-amd64" "$SHA_LINUX_AMD64"
+if [ -n "$TARBALL_SHA" ]; then
+  validate_sha256 "--tarball-sha" "$TARBALL_SHA"
+fi
 
 if [ -z "$ROOT" ]; then
   echo "Error: --root must not be empty." >&2
@@ -181,41 +263,130 @@ commit_tmp() {
   mv -f "$tmp" "$target"
 }
 
-TARBALL_URL="https://github.com/${REPO}/archive/refs/tags/${TAG}.tar.gz"
-TARBALL_SHA_LOWER="$(printf '%s' "$TARBALL_SHA" | tr '[:upper:]' '[:lower:]')"
 URL_X64="https://github.com/${REPO}/releases/download/${TAG}/pw.exe"
 URL_ARM64="https://github.com/${REPO}/releases/download/${TAG}/pw-arm64.exe"
+URL_DARWIN_ARM64="https://github.com/${REPO}/releases/download/${TAG}/pw-darwin-arm64"
+URL_DARWIN_AMD64="https://github.com/${REPO}/releases/download/${TAG}/pw-darwin-amd64"
+URL_LINUX_ARM64="https://github.com/${REPO}/releases/download/${TAG}/pw-linux-arm64"
+URL_LINUX_AMD64="https://github.com/${REPO}/releases/download/${TAG}/pw-linux-amd64"
 SHA_X64_LOWER="$(printf '%s' "$SHA_X64" | tr '[:upper:]' '[:lower:]')"
 SHA_ARM64_LOWER="$(printf '%s' "$SHA_ARM64" | tr '[:upper:]' '[:lower:]')"
+SHA_DARWIN_ARM64_LOWER="$(printf '%s' "$SHA_DARWIN_ARM64" | tr '[:upper:]' '[:lower:]')"
+SHA_DARWIN_AMD64_LOWER="$(printf '%s' "$SHA_DARWIN_AMD64" | tr '[:upper:]' '[:lower:]')"
+SHA_LINUX_ARM64_LOWER="$(printf '%s' "$SHA_LINUX_ARM64" | tr '[:upper:]' '[:lower:]')"
+SHA_LINUX_AMD64_LOWER="$(printf '%s' "$SHA_LINUX_AMD64" | tr '[:upper:]' '[:lower:]')"
 SHA_X64_UPPER="$(printf '%s' "$SHA_X64" | tr '[:lower:]' '[:upper:]')"
 SHA_ARM64_UPPER="$(printf '%s' "$SHA_ARM64" | tr '[:lower:]' '[:upper:]')"
 RELEASE_NOTES_URL="https://github.com/${REPO}/releases/tag/${TAG}"
 
 # 1. Update Homebrew Formula (Formula/pw.rb)
 formula_tmp="$(make_tmp "$FORMULA_FILE")"
-tr -d '\r' < "$FORMULA_FILE" | awk -v url="$TARBALL_URL" -v sha="$TARBALL_SHA_LOWER" '
+tr -d '\r' < "$FORMULA_FILE" | awk \
+  -v ver="$VERSION" \
+  -v url_darwin_arm64="$URL_DARWIN_ARM64" \
+  -v sha_darwin_arm64="$SHA_DARWIN_ARM64_LOWER" \
+  -v url_darwin_amd64="$URL_DARWIN_AMD64" \
+  -v sha_darwin_amd64="$SHA_DARWIN_AMD64_LOWER" \
+  -v url_linux_arm64="$URL_LINUX_ARM64" \
+  -v sha_linux_arm64="$SHA_LINUX_ARM64_LOWER" \
+  -v url_linux_amd64="$URL_LINUX_AMD64" \
+  -v sha_linux_amd64="$SHA_LINUX_AMD64_LOWER" '
   {
-    if (!found_url && $0 ~ /^[[:space:]]*url[[:space:]]+"/) {
+    if (!found_ver && $0 ~ /^[[:space:]]*version[[:space:]]+"/) {
       match($0, /^[[:space:]]*/)
-      print substr($0, 1, RLENGTH) "url \"" url "\""
-      found_url = 1
+      print substr($0, 1, RLENGTH) "version \"" ver "\""
+      found_ver = 1
       next
     }
-    if (!found_sha && $0 ~ /^[[:space:]]*sha256[[:space:]]+"/) {
-      match($0, /^[[:space:]]*/)
-      print substr($0, 1, RLENGTH) "sha256 \"" sha "\""
-      found_sha = 1
+    if ($0 ~ /^[[:space:]]*on_macos[[:space:]]+do([[:space:]]|$)/) {
+      os = "macos"
+      arch = ""
+      print
       next
+    }
+    if ($0 ~ /^[[:space:]]*on_linux[[:space:]]+do([[:space:]]|$)/) {
+      os = "linux"
+      arch = ""
+      print
+      next
+    }
+    if ($0 ~ /^[[:space:]]*on_arm[[:space:]]+do([[:space:]]|$)/) {
+      arch = "arm"
+      print
+      next
+    }
+    if ($0 ~ /^[[:space:]]*on_intel[[:space:]]+do([[:space:]]|$)/) {
+      arch = "intel"
+      print
+      next
+    }
+    if ($0 ~ /^[[:space:]]*(head|def)[[:space:]]+/) {
+      os = ""
+      arch = ""
+      print
+      next
+    }
+    if (os != "" && arch != "" && $0 ~ /^[[:space:]]*url[[:space:]]+"/) {
+      match($0, /^[[:space:]]*/)
+      indent = substr($0, 1, RLENGTH)
+      if (os == "macos" && arch == "arm") {
+        print indent "url \"" url_darwin_arm64 "\", using: :nounzip"
+        found_url_macos_arm = 1
+        next
+      }
+      if (os == "macos" && arch == "intel") {
+        print indent "url \"" url_darwin_amd64 "\", using: :nounzip"
+        found_url_macos_intel = 1
+        next
+      }
+      if (os == "linux" && arch == "arm") {
+        print indent "url \"" url_linux_arm64 "\", using: :nounzip"
+        found_url_linux_arm = 1
+        next
+      }
+      if (os == "linux" && arch == "intel") {
+        print indent "url \"" url_linux_amd64 "\", using: :nounzip"
+        found_url_linux_intel = 1
+        next
+      }
+    }
+    if (os != "" && arch != "" && $0 ~ /^[[:space:]]*sha256[[:space:]]+"/) {
+      match($0, /^[[:space:]]*/)
+      indent = substr($0, 1, RLENGTH)
+      if (os == "macos" && arch == "arm") {
+        print indent "sha256 \"" sha_darwin_arm64 "\""
+        found_sha_macos_arm = 1
+        next
+      }
+      if (os == "macos" && arch == "intel") {
+        print indent "sha256 \"" sha_darwin_amd64 "\""
+        found_sha_macos_intel = 1
+        next
+      }
+      if (os == "linux" && arch == "arm") {
+        print indent "sha256 \"" sha_linux_arm64 "\""
+        found_sha_linux_arm = 1
+        next
+      }
+      if (os == "linux" && arch == "intel") {
+        print indent "sha256 \"" sha_linux_amd64 "\""
+        found_sha_linux_intel = 1
+        next
+      }
     }
     print
   }
   END {
-    if (!found_url || !found_sha) {
+    if (!found_ver ||
+        !found_url_macos_arm || !found_sha_macos_arm ||
+        !found_url_macos_intel || !found_sha_macos_intel ||
+        !found_url_linux_arm || !found_sha_linux_arm ||
+        !found_url_linux_intel || !found_sha_linux_intel) {
       exit 2
     }
   }
 ' > "$formula_tmp" || {
-  echo "Error: Failed to update url/sha256 in '$FORMULA_FILE'." >&2
+  echo "Error: Failed to update version/url/sha256 entries in '$FORMULA_FILE'." >&2
   exit 1
 }
 commit_tmp "$formula_tmp" "$FORMULA_FILE"

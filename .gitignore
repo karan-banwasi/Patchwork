@@ -45,3 +45,6 @@ winget/manifests/
 
 # Local AI agent scratch/orchestration state
 .agents/
+
+# Cloudflare Wrangler local state
+.wrangler/
