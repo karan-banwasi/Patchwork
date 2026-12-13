@@ -11,7 +11,7 @@ A minimal, zero-dependency Cloudflare Worker that fronts Patchwork's passive 24-
 
 ## Setup & Deployment
 
-> **Setting up from another device?** Follow the step-by-step automated runbook in [SETUP.md](SETUP.md).
+> **Full deployment & operations runbook:** See [SETUP.md](SETUP.md) for Cloudflare prerequisites, setup flags, and metrics queries.
 
 1. **Run unit tests locally** (Node 20+):
    ```bash
@@ -27,7 +27,7 @@ A minimal, zero-dependency Cloudflare Worker that fronts Patchwork's passive 24-
    # Deploy (interactive Wrangler login if needed, generate DAILY_SALT_SECRET, smoke-test, set GitHub variable)
    npm run setup -- --domain updates.yourdomain.com --set-gh-var
    ```
-   See [SETUP.md](SETUP.md) for all flags (`--github-token-env`, `--workers.dev` without `--domain`, `--rotate-salt`) and one-time Cloudflare Dashboard prerequisites.
+   See [SETUP.md](SETUP.md) for all flags (`--github-token-env`, deploying to `*.workers.dev` without `--domain`, `--rotate-salt`) and one-time Cloudflare Dashboard prerequisites.
 
 3. **Manual deployment (alternative):**
    ```bash

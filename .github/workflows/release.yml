@@ -83,6 +83,10 @@ jobs:
         if: runner.os != 'Windows'
         run: sh tests/install_test.sh
 
+      - name: Run update-proxy worker tests
+        working-directory: workers/update-proxy
+        run: node --test test
+
       - name: Upload coverage profile
         if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

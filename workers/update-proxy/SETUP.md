@@ -1,4 +1,4 @@
-# Cross-Device Cloudflare Setup Runbook
+# Cloudflare Worker Setup & Operations Runbook
 
 Use this guide to deploy and configure `patchwork-update-proxy` from any Windows, macOS, or Linux machine using the automated setup script in [`scripts/setup.mjs`](scripts/setup.mjs).
 
@@ -12,18 +12,14 @@ Use this guide to deploy and configure `patchwork-update-proxy` from any Windows
 
 ---
 
-## 2. Check Out the Branch
+## 2. Navigate to the Worker Directory
 
 ```bash
 git clone https://github.com/karan-banwasi/Patchwork.git
-cd Patchwork
-git fetch origin
-git checkout feat/install-tracking
-git pull --ff-only
-cd workers/update-proxy
+cd Patchwork/workers/update-proxy
 ```
 
-*(If the repo is already cloned on the machine, run `git fetch origin && git checkout feat/install-tracking && git pull --ff-only` and `cd workers/update-proxy`.)*
+*(If the repository is already cloned locally, run `cd workers/update-proxy` from the repository root.)*
 
 ---
 
@@ -34,8 +30,8 @@ Before running the script on a Cloudflare account for the first time:
 1. Log into [dash.cloudflare.com](https://dash.cloudflare.com).
 2. **Enable Analytics Engine:** Open **Workers & Pages → Analytics Engine** and enable it if prompted. *(You do **not** need to create the `patchwork_update_checks` dataset manually — `wrangler deploy` provisions it on first write.)*
 3. **Choose hosting domain:**
-   - **Custom Domain (recommended if you already have a zone on Cloudflare DNS):** Decide on a subdomain such as `updates.yourdomain.com`. Binding a custom domain enables Cloudflare edge caching (`caches.default`), so repeat `/v1/latest` requests serve from the edge with `X-Cache: HIT`.
-   - **Free `*.workers.dev` subdomain:** Under **Workers & Pages**, claim your `*.workers.dev` subdomain if you haven't already. *(Note: Cloudflare's `caches.default` is a no-op on `*.workers.dev`, so requests will show `X-Cache: MISS` and refresh from GitHub — fine with a read-only `GITHUB_TOKEN`, just uncached.)*
+   - **Custom Domain (recommended if you already have a zone on Cloudflare DNS):** Decide on a subdomain such as `updates.yourdomain.com`. Binding a custom domain gives you a branded hostname and guaranteed zone-level edge caching via Cloudflare's Cache API (`caches.default`).
+   - **Free `*.workers.dev` subdomain:** Under **Workers & Pages**, claim your `*.workers.dev` subdomain if you haven't already. This works out of the box (and stays well within GitHub API rate limits when a read-only `GITHUB_TOKEN` is configured, even if edge cache behavior varies by POP).
 4. **Authentication (pick one):**
    - **Interactive browser OAuth:** Do nothing ahead of time — `npm run setup` launches `npx wrangler login` automatically if you aren't logged in.
    - **Headless / API Token:** Create a Cloudflare API Token with `Workers Scripts: Edit`, `Account Settings: Read`, `Account Analytics: Read` (plus `Zone → Workers Routes: Edit` and `DNS: Edit` if binding a custom domain), then export `CLOUDFLARE_API_TOKEN` before running setup.
@@ -82,19 +78,14 @@ npm run setup -- --set-gh-var
 
 ---
 
-## 5. Commit Custom Domain Change & Open the PR
+## 5. Post-Deployment Steps
 
-If you passed `--domain`, [`wrangler.toml`](wrangler.toml) was updated locally. Commit and push it to `feat/install-tracking`:
-
-```bash
-git add workers/update-proxy/wrangler.toml
-git commit -m "chore(worker): configure custom domain route"
-git push origin feat/install-tracking
-```
-
-*(If you did not set `PATCHWORK_UPDATE_CHECK_URL` with `--set-gh-var`, set it now in GitHub **Settings → Secrets and variables → Actions → Variables** or via the `gh variable set` command printed at the end of setup.)*
-
-Once Cloudflare is verified, open a pull request from `feat/install-tracking` to `main` (e.g., `gh pr create --base main --head feat/install-tracking`).
+- If you passed `--domain`, [`wrangler.toml`](wrangler.toml) was updated locally with your custom domain `[[routes]]` block. Review and commit that change to your repository:
+  ```bash
+  git add workers/update-proxy/wrangler.toml
+  git commit -m "chore(worker): configure custom domain route"
+  ```
+- If you did not pass `--set-gh-var`, set `PATCHWORK_UPDATE_CHECK_URL` in GitHub **Settings → Secrets and variables → Actions → Variables** (or run the `gh variable set` command printed at the end of setup) so release builds inject the Worker URL automatically.
 
 ---
 

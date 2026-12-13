@@ -522,7 +522,7 @@ export async function runSetup(opts) {
   if (tomlModified) {
     console.log(
       "\nNote: workers/update-proxy/wrangler.toml was updated with your custom domain route.\n" +
-        "Remember to commit and push that change before merging your PR."
+        "Remember to commit and push that change to your repository."
     );
   }
 }
