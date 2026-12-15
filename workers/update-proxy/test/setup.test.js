@@ -11,6 +11,7 @@ import {
   upsertCustomDomainRoute,
   extractDeployedUrl,
   parseSecretNames,
+  validateWinCmdArg,
 } from "../scripts/setup.mjs";
 import {
   parseMetricsArgs,
@@ -106,7 +107,7 @@ test("upsertCustomDomainRoute inserts once and updates idempotently with LF endi
   const second = upsertCustomDomainRoute(first, "pw.example.org");
   assert.equal((second.match(/\[\[routes\]\]/g) || []).length, 1);
   assert.match(second, /pattern = "pw\.example\.org"\ncustom_domain = true/);
-  assert.equal(second.includes("updates.example.com"), false);
+  assert.deepEqual(second.match(/^\s*pattern\s*=\s*"[^"]*"/gm), ['pattern = "pw.example.org"']);
 });
 
 test("extractDeployedUrl resolves custom domain or workers.dev URL from wrangler output", () => {
@@ -196,4 +197,25 @@ test("setup.mjs --help and --dry-run exit 0 without modifying wrangler.toml", ()
 
   const afterToml = fs.readFileSync(wranglerPath, "utf8");
   assert.equal(afterToml, beforeToml);
+});
+
+test("validateWinCmdArg allows safe static tokens and rejects shell metacharacters", () => {
+  for (const safe of ["--yes", "wrangler", "DAILY_SALT_SECRET", "--format", "foo/bar.baz:1=2+3"]) {
+    assert.equal(validateWinCmdArg(safe), safe);
+  }
+
+  for (const unsafe of [
+    'a"b',
+    "a\\b",
+    "%PATH%",
+    "foo&calc",
+    "a|b",
+    "a>b",
+    "a^b",
+    "two words",
+    "a\nb",
+    "",
+  ]) {
+    assert.throws(() => validateWinCmdArg(unsafe), /Refusing to pass unsafe argument/);
+  }
 });

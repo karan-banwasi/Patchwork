@@ -199,11 +199,16 @@ export function parseSecretNames(stdout) {
   return names;
 }
 
-function quoteWinArg(arg) {
-  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) {
-    return arg;
+const SAFE_WIN_CMD_ARG_REGEX = /^[A-Za-z0-9_./:=+-]+$/;
+
+export function validateWinCmdArg(arg) {
+  const value = String(arg);
+  if (!SAFE_WIN_CMD_ARG_REGEX.test(value)) {
+    throw new Error(
+      `Refusing to pass unsafe argument to Windows shell wrapper: ${JSON.stringify(value)}`
+    );
   }
-  return `"${arg.replace(/"/g, '\\"')}"`;
+  return value;
 }
 
 function runProcess(cmd, args, { cwd, input, inherit = false } = {}) {
@@ -217,7 +222,7 @@ function runProcess(cmd, args, { cwd, input, inherit = false } = {}) {
   };
 
   const result = isWinCmdWrapper
-    ? spawnSync([cmd, ...args.map(quoteWinArg)].join(" "), { ...commonOpts, shell: true })
+    ? spawnSync([cmd, ...args.map(validateWinCmdArg)].join(" "), { ...commonOpts, shell: true })
     : spawnSync(cmd, args, { ...commonOpts, shell: false });
 
   if (result.error) {
