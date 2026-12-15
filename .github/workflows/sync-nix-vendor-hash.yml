@@ -115,11 +115,41 @@ jobs:
             bash ./scripts/sync-nix-vendor-hash.sh --root target-branch --write --verify --summary --github-output
           fi
 
+      - name: Check Push Authentication Configuration
+        id: auth_config
+        if: (!inputs.dry_run) && steps.sync_hash.outputs.changed == 'true'
+        env:
+          HAS_APP_ID: ${{ (vars.NIX_SYNC_APP_CLIENT_ID || vars.NIX_SYNC_APP_ID || secrets.NIX_SYNC_APP_CLIENT_ID || secrets.NIX_SYNC_APP_ID) != '' }}
+          HAS_APP_KEY: ${{ secrets.NIX_SYNC_APP_PRIVATE_KEY != '' }}
+          HAS_SYNC_TOKEN: ${{ secrets.NIX_SYNC_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_APP_ID" = "true" ] && [ "$HAS_APP_KEY" = "true" ]; then
+            echo "mode=app" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_APP_ID" = "true" ] || [ "$HAS_APP_KEY" = "true" ]; then
+            echo "Error: partial GitHub App configuration detected. Both NIX_SYNC_APP_CLIENT_ID (or NIX_SYNC_APP_ID) and NIX_SYNC_APP_PRIVATE_KEY must be configured." >&2
+            exit 1
+          elif [ "$HAS_SYNC_TOKEN" = "true" ]; then
+            echo "mode=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=github_token" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint Narrow GitHub App Token
+        id: app_token
+        if: (!inputs.dry_run) && steps.sync_hash.outputs.changed == 'true' && steps.auth_config.outputs.mode == 'app'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.NIX_SYNC_APP_CLIENT_ID || vars.NIX_SYNC_APP_ID || secrets.NIX_SYNC_APP_CLIENT_ID || secrets.NIX_SYNC_APP_ID }}
+          private-key: ${{ secrets.NIX_SYNC_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
       - name: Commit and Push Updated flake.nix
         if: (!inputs.dry_run) && steps.sync_hash.outputs.changed == 'true'
         env:
-          GH_TOKEN: ${{ secrets.NIX_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
-          USING_CUSTOM_TOKEN: ${{ secrets.NIX_SYNC_TOKEN != '' }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token || secrets.NIX_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          USING_CUSTOM_TOKEN: ${{ steps.auth_config.outputs.mode == 'app' || steps.auth_config.outputs.mode == 'token' }}
           TARGET_BRANCH: ${{ steps.resolve.outputs.branch }}
           EXPECTED_HASH: ${{ steps.sync_hash.outputs.expected_hash }}
         run: |
@@ -141,7 +171,7 @@ jobs:
             echo "Pushed commit \`${COMMIT_SHA}\` to \`${TARGET_BRANCH}\` with \`vendorHash = \"${EXPECTED_HASH}\"\`."
             echo ""
             if [ "$USING_CUSTOM_TOKEN" != "true" ]; then
-              echo "> **Note:** Pushed with the default \`GITHUB_TOKEN\`, so GitHub Actions does not automatically trigger new workflows on this commit. Re-run failed workflows (or close/reopen the PR) or configure \`NIX_SYNC_TOKEN\` to trigger CI automatically."
+              echo "> **Note:** Pushed with the default \`GITHUB_TOKEN\`, so GitHub Actions does not automatically trigger new workflows on this commit. Re-run failed workflows (or close/reopen the PR) or configure the GitHub App (\`NIX_SYNC_APP_CLIENT_ID\` + \`NIX_SYNC_APP_PRIVATE_KEY\`) or \`NIX_SYNC_TOKEN\` (see \`docs/nix-dependabot-sync.md\`) to trigger CI automatically."
               echo ""
             fi
           } >> "$GITHUB_STEP_SUMMARY"
