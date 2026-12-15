@@ -14,6 +14,8 @@ on:
       - 'internal/**'
       - 'tests/e2e/**'
       - 'scripts/sync-nix-vendor-hash.sh'
+      - 'scripts/validate-dependabot-nix-sync.sh'
+      - 'scripts/push-nix-vendor-hash.sh'
       - '.github/workflows/nix.yml'
   pull_request:
     branches:
@@ -28,6 +30,8 @@ on:
       - 'internal/**'
       - 'tests/e2e/**'
       - 'scripts/sync-nix-vendor-hash.sh'
+      - 'scripts/validate-dependabot-nix-sync.sh'
+      - 'scripts/push-nix-vendor-hash.sh'
       - '.github/workflows/nix.yml'
   workflow_dispatch:
 

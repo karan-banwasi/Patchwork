@@ -1,0 +1,177 @@
+name: Auto-Sync Nix vendorHash (Dependabot)
+
+on:
+  workflow_run:
+    workflows: ["Nix CI"]
+    types:
+      - completed
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-sync-nix-vendor-hash-${{ github.event.workflow_run.head_branch || github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  auto-sync:
+    name: Auto-Sync Nix vendorHash
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout Trusted Default Branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate Dependabot PR Eligibility
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+          PR_NUMBER_HINT: ${{ github.event.workflow_run.pull_requests[0].number || '' }}
+        run: bash ./scripts/validate-dependabot-nix-sync.sh --root . --github-output --summary
+
+      - name: Overlay Validated go.mod and go.sum onto Trusted main
+        if: steps.gate.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          GO_MOD_BLOB_SHA: ${{ steps.gate.outputs.go_mod_blob_sha }}
+          GO_SUM_BLOB_SHA: ${{ steps.gate.outputs.go_sum_blob_sha }}
+        run: |
+          set -euo pipefail
+          if ! grep -Eq '^[0-9a-f]{40}$' <<< "$GO_MOD_BLOB_SHA" || ! grep -Eq '^[0-9a-f]{40}$' <<< "$GO_SUM_BLOB_SHA"; then
+            echo "Error: invalid blob SHA output from validation gate." >&2
+            exit 1
+          fi
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/${GH_REPO}/git/blobs/${GO_MOD_BLOB_SHA}" > "${TMP_DIR}/go.mod"
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/${GH_REPO}/git/blobs/${GO_SUM_BLOB_SHA}" > "${TMP_DIR}/go.sum"
+
+          ACTUAL_GO_MOD_SHA="$(git hash-object "${TMP_DIR}/go.mod")"
+          ACTUAL_GO_SUM_SHA="$(git hash-object "${TMP_DIR}/go.sum")"
+          if [ "$ACTUAL_GO_MOD_SHA" != "$GO_MOD_BLOB_SHA" ]; then
+            echo "Error: downloaded go.mod blob SHA (${ACTUAL_GO_MOD_SHA}) does not match expected (${GO_MOD_BLOB_SHA})." >&2
+            exit 1
+          fi
+          if [ "$ACTUAL_GO_SUM_SHA" != "$GO_SUM_BLOB_SHA" ]; then
+            echo "Error: downloaded go.sum blob SHA (${ACTUAL_GO_SUM_SHA}) does not match expected (${GO_SUM_BLOB_SHA})." >&2
+            exit 1
+          fi
+
+          cp "${TMP_DIR}/go.mod" ./go.mod
+          cp "${TMP_DIR}/go.sum" ./go.sum
+
+          UNEXPECTED_STATUS="$(git status --porcelain | awk '!($1 == "M" && ($2 == "go.mod" || $2 == "go.sum")) { print }')"
+          if [ -n "$UNEXPECTED_STATUS" ]; then
+            echo "Error: unexpected workspace changes after blob overlay:" >&2
+            echo "$UNEXPECTED_STATUS" >&2
+            exit 1
+          fi
+
+      - name: Install Determinate Nix
+        if: steps.gate.outputs.eligible == 'true'
+        uses: DeterminateSystems/determinate-nix-action@d807decd753207f0fad037e6bef17ded35c92b04 # v3.24.5
+
+      - name: Setup Magic Nix Cache
+        if: steps.gate.outputs.eligible == 'true'
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          use-flakehub: false
+          use-gha-cache: true
+
+      - name: Compute and Verify Nix vendorHash
+        id: sync_hash
+        if: steps.gate.outputs.eligible == 'true'
+        env:
+          PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+        run: bash ./scripts/sync-nix-vendor-hash.sh --root . --write --verify --summary --github-output
+
+      - name: Check Push Authentication Configuration
+        id: auth_config
+        if: steps.gate.outputs.eligible == 'true' && steps.sync_hash.outputs.changed == 'true'
+        env:
+          HAS_APP_ID: ${{ (vars.NIX_SYNC_APP_CLIENT_ID || vars.NIX_SYNC_APP_ID || secrets.NIX_SYNC_APP_CLIENT_ID || secrets.NIX_SYNC_APP_ID) != '' }}
+          HAS_APP_KEY: ${{ secrets.NIX_SYNC_APP_PRIVATE_KEY != '' }}
+          HAS_SYNC_TOKEN: ${{ secrets.NIX_SYNC_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_APP_ID" = "true" ] && [ "$HAS_APP_KEY" = "true" ]; then
+            echo "mode=app" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_APP_ID" = "true" ] || [ "$HAS_APP_KEY" = "true" ]; then
+            echo "Error: partial GitHub App configuration detected. Both NIX_SYNC_APP_CLIENT_ID (or NIX_SYNC_APP_ID) and NIX_SYNC_APP_PRIVATE_KEY must be configured." >&2
+            exit 1
+          elif [ "$HAS_SYNC_TOKEN" = "true" ]; then
+            echo "mode=token" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=none" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint Narrow GitHub App Token
+        id: app_token
+        if: steps.auth_config.outputs.mode == 'app'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.NIX_SYNC_APP_CLIENT_ID || vars.NIX_SYNC_APP_ID || secrets.NIX_SYNC_APP_CLIENT_ID || secrets.NIX_SYNC_APP_ID }}
+          private-key: ${{ secrets.NIX_SYNC_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Commit and Push Updated flake.nix via Git Data API
+        if: steps.auth_config.outputs.mode == 'app' || steps.auth_config.outputs.mode == 'token'
+        env:
+          GH_TOKEN: ${{ steps.app_token.outputs.token || secrets.NIX_SYNC_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ steps.gate.outputs.head_ref }}
+          HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+          HEAD_TREE_SHA: ${{ steps.gate.outputs.head_tree_sha }}
+          EXPECTED_HASH: ${{ steps.sync_hash.outputs.expected_hash }}
+        run: |
+          bash ./scripts/push-nix-vendor-hash.sh \
+            --root . \
+            --repo "$GH_REPO" \
+            --branch "$HEAD_BRANCH" \
+            --parent-sha "$HEAD_SHA" \
+            --base-tree "$HEAD_TREE_SHA" \
+            --expected-hash "$EXPECTED_HASH" \
+            --verify-git-diff \
+            --summary \
+            --github-output
+
+      - name: Report Missing Push Credentials
+        if: steps.auth_config.outputs.mode == 'none'
+        env:
+          PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+          HEAD_BRANCH: ${{ steps.gate.outputs.head_ref }}
+          EXPECTED_HASH: ${{ steps.sync_hash.outputs.expected_hash }}
+        run: |
+          echo "::warning file=flake.nix,title=Nix vendorHash computed but not pushed::Configure NIX_SYNC_APP_CLIENT_ID + NIX_SYNC_APP_PRIVATE_KEY (or NIX_SYNC_TOKEN) to push vendorHash \"${EXPECTED_HASH}\" to PR #${PR_NUMBER} automatically."
+          {
+            echo "### Auto-Sync Push Skipped (Credentials Not Configured)"
+            echo ""
+            echo "Computed and verified \`vendorHash = \"${EXPECTED_HASH}\"\` for PR #${PR_NUMBER} (\`${HEAD_BRANCH}\`), but neither GitHub App credentials (\`NIX_SYNC_APP_CLIENT_ID\` + \`NIX_SYNC_APP_PRIVATE_KEY\`) nor \`NIX_SYNC_TOKEN\` are configured."
+            echo ""
+            echo "To sync manually right now:"
+            echo ""
+            echo '```sh'
+            echo "gh workflow run sync-nix-vendor-hash.yml -f pr_number=${PR_NUMBER}"
+            echo '```'
+            echo ""
+            echo "See [docs/nix-dependabot-sync.md](docs/nix-dependabot-sync.md) to enable automatic pushing and CI re-triggering."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
