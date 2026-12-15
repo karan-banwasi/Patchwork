@@ -1,0 +1,134 @@
+name: Watch Nixpkgs Go Version
+
+on:
+  schedule:
+    - cron: '15 7 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        type: boolean
+        required: false
+        default: false
+        description: 'Check Nixpkgs Go version without commenting on or creating issues'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: watch-nix-go
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    name: Check Nixpkgs Go Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Nixpkgs Go Version
+        id: check
+        run: bash ./scripts/check-nix-go-version.sh --summary --github-output
+
+      - name: Notify or Create Tracking Issue
+        if: steps.check.outputs.update_available == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          CURRENT_VERSION: ${{ steps.check.outputs.current_version }}
+          NIX_VERSION: ${{ steps.check.outputs.nix_version }}
+          GO_SERIES: ${{ steps.check.outputs.go_series }}
+          NIXPKGS_CHANNEL: ${{ steps.check.outputs.nixpkgs_channel }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          if ! printf '%s' "$NIX_VERSION" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
+            echo "Error: invalid NIX_VERSION '$NIX_VERSION'." >&2
+            exit 1
+          fi
+
+          MARKER="<!-- nix-go-ready:${NIX_VERSION} -->"
+          ISSUES_JSON=$(gh issue list \
+            --repo "$GH_REPO" \
+            --state open \
+            --label go \
+            --limit 100 \
+            --json number,title,body)
+
+          MATCH_JSON=$(printf '%s' "$ISSUES_JSON" | jq -c --arg ver "$NIX_VERSION" '
+            ($ver | gsub("\\."; "\\.")) as $escaped |
+            [ .[] | select(.title | test("(^|[^0-9.])" + $escaped + "([^0-9.]|$)")) ]
+            | sort_by(.number)
+            | .[0] // empty
+          ')
+
+          if [ -n "$MATCH_JSON" ]; then
+            ISSUE_NUM=$(printf '%s' "$MATCH_JSON" | jq -r '.number')
+            ISSUE_BODY=$(printf '%s' "$MATCH_JSON" | jq -r '.body // ""')
+            COMMENTS_TEXT=$(gh api --paginate "repos/${GH_REPO}/issues/${ISSUE_NUM}/comments" --jq '.[].body' || true)
+
+            if printf '%s\n%s\n' "$ISSUE_BODY" "$COMMENTS_TEXT" | grep -Fq "$MARKER"; then
+              echo "Notification marker ${MARKER} already present on issue #${ISSUE_NUM}; skipping."
+              exit 0
+            fi
+
+            COMMENT_BODY=$(printf '%s\n' \
+              "${MARKER}" \
+              "Go \`${NIX_VERSION}\` is now available in \`NixOS/nixpkgs\` (\`${NIXPKGS_CHANNEL}\`, \`pkgs/development/compilers/go/${GO_SERIES}.nix\`)." \
+              "" \
+              "- Current \`go.mod\`: \`${CURRENT_VERSION}\`" \
+              "- Available Nixpkgs \`go_${GO_SERIES//./_}\`: \`${NIX_VERSION}\`" \
+              "" \
+              "### Next steps" \
+              '```sh' \
+              "nix flake update" \
+              '```' \
+              "Then bump \`go ${CURRENT_VERSION}\` -> \`go ${NIX_VERSION}\` in \`go.mod\`, sync \`vendorHash\` in \`flake.nix\` if needed (\`bash ./scripts/sync-nix-vendor-hash.sh --write --verify\`), update docs (\`AGENTS.md\`, \`CONTRIBUTING.md\`, \`PROJECT.md\`, \`README.md\`), and verify \`Determinate Nix CI\` and \`Build and Release\` CI pass.")
+
+            if [ "${DRY_RUN:-false}" = "true" ]; then
+              echo "[dry-run] Would comment on issue #${ISSUE_NUM} that Go ${NIX_VERSION} is available in Nixpkgs (${NIXPKGS_CHANNEL})."
+              exit 0
+            fi
+
+            gh issue comment "$ISSUE_NUM" --repo "$GH_REPO" --body "$COMMENT_BODY"
+            echo "Commented on issue #${ISSUE_NUM} for Go ${NIX_VERSION}."
+            {
+              echo "Notified open tracking issue #${ISSUE_NUM} that Go \`${NIX_VERSION}\` is available in Nixpkgs (\`${NIXPKGS_CHANNEL}\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            ISSUE_TITLE="chore(deps): bump Go to ${NIX_VERSION} (available in Nixpkgs ${NIXPKGS_CHANNEL})"
+            ISSUE_BODY=$(printf '%s\n' \
+              "${MARKER}" \
+              "## Summary" \
+              "Go \`${NIX_VERSION}\` is now available in \`NixOS/nixpkgs\` (\`${NIXPKGS_CHANNEL}\`, \`pkgs/development/compilers/go/${GO_SERIES}.nix\`)." \
+              "" \
+              "- Current \`go.mod\`: \`${CURRENT_VERSION}\`" \
+              "- Available Nixpkgs \`go_${GO_SERIES//./_}\`: \`${NIX_VERSION}\`" \
+              "" \
+              "## Checklist" \
+              "- [ ] Run \`nix flake update\` to refresh \`flake.lock\` (and sync \`vendorHash\` in \`flake.nix\` if needed)" \
+              "- [ ] Bump \`go ${CURRENT_VERSION}\` -> \`go ${NIX_VERSION}\` in \`go.mod\`" \
+              "- [ ] Update Go version references in \`AGENTS.md\`, \`CONTRIBUTING.md\`, \`PROJECT.md\`, and \`README.md\`" \
+              "- [ ] Verify \`Determinate Nix CI\` (Linux & macOS) and \`Build and Release\` CI pass")
+
+            if [ "${DRY_RUN:-false}" = "true" ]; then
+              echo "[dry-run] Would create tracking issue: ${ISSUE_TITLE}"
+              exit 0
+            fi
+
+            ISSUE_URL=$(gh issue create \
+              --repo "$GH_REPO" \
+              --title "$ISSUE_TITLE" \
+              --label "chore,dependencies,go,ci,priority: low" \
+              --body "$ISSUE_BODY")
+            echo "Created tracking issue: ${ISSUE_URL}"
+            {
+              echo "Created tracking issue for Go \`${NIX_VERSION}\`: ${ISSUE_URL}"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
