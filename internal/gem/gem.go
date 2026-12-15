@@ -5,7 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
+	"path"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -76,12 +80,57 @@ func (g *GemManager) ValidateID(id string) error {
 	return pm.ValidateGemID(id)
 }
 
+func isMacOSSystemGemPath(p string) bool {
+	if strings.TrimSpace(p) == "" {
+		return false
+	}
+	clean := path.Clean(filepath.ToSlash(p))
+	return clean == "/usr/bin/gem" || strings.HasPrefix(clean, "/System/Library/Frameworks/Ruby.framework/")
+}
+
+func isMacOSSystemGem(p string, evalSymlinks func(string) (string, error)) bool {
+	if isMacOSSystemGemPath(p) {
+		return true
+	}
+	if evalSymlinks != nil {
+		if resolved, err := evalSymlinks(p); err == nil && isMacOSSystemGemPath(resolved) {
+			return true
+		}
+	}
+	return false
+}
+
+func findDarwinGemPath(pathEnv string, statFn func(string) (os.FileInfo, error), evalSymlinks func(string) (string, error)) (string, error) {
+	if statFn == nil {
+		statFn = os.Stat
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		candidate := filepath.Join(dir, "gem")
+		info, err := statFn(candidate)
+		if err != nil || info.IsDir() || info.Mode()&0111 == 0 {
+			continue
+		}
+		if isMacOSSystemGem(candidate, evalSymlinks) {
+			continue
+		}
+		return filepath.Clean(candidate), nil
+	}
+	return "", fmt.Errorf("gem executable not found")
+}
+
 func (g *GemManager) Path() (string, error) {
 	if g.exePath != "" {
 		return g.exePath, nil
 	}
-	if path, err := pm.LookPath([]string{"gem"}, []string{"gem.cmd", "gem.bat", "gem"}); err == nil {
-		return path, nil
+	if runtime.GOOS == "darwin" {
+		return findDarwinGemPath(os.Getenv("PATH"), os.Stat, filepath.EvalSymlinks)
+	}
+	if resolved, err := pm.LookPath([]string{"gem"}, []string{"gem.cmd", "gem.bat", "gem"}); err == nil {
+		return resolved, nil
 	}
 	return "", fmt.Errorf("gem executable not found")
 }
@@ -174,7 +223,31 @@ func (g *GemManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 		return nil, fmt.Errorf("gem outdated failed: %w", err)
 	}
 
-	return parseGemOutdated(stdout.String())
+	updates, err := parseGemOutdated(stdout.String())
+	if err != nil || len(updates) == 0 {
+		return updates, err
+	}
+
+	var listStdout, listStderr bytes.Buffer
+	if listErr := runner.Run(ctx, exe, []string{"list", "--local"}, nil, &listStdout, &listStderr); listErr != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return updates, nil
+	}
+
+	defaultOnly := parseDefaultOnlyGems(listStdout.String())
+	if len(defaultOnly) == 0 {
+		return updates, nil
+	}
+
+	filtered := make([]pm.PackageUpdate, 0, len(updates))
+	for _, u := range updates {
+		if !defaultOnly[u.Id] {
+			filtered = append(filtered, u)
+		}
+	}
+	return filtered, nil
 }
 
 var gemLineRegex = regexp.MustCompile(`^([a-zA-Z0-9._\-]+)\s+\((.+?)\s+<\s+(.+?)\)`)

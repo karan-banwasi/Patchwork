@@ -42,32 +42,73 @@ func (g *GemManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, 
 	return parseGemList(stdout.String()), nil
 }
 
-func parseGemList(output string) []pm.InstalledPackage {
-	var pkgs []pm.InstalledPackage
+func parseGemVersionEntries(rawVersions string) (firstNonDefault string, defaultOnly bool) {
+	sawAny := false
+	sawDefault := false
+	for _, rawEntry := range strings.Split(rawVersions, ",") {
+		entry := strings.TrimSpace(rawEntry)
+		if entry == "" {
+			continue
+		}
+		sawAny = true
+		if strings.HasPrefix(strings.ToLower(entry), "default:") {
+			sawDefault = true
+			continue
+		}
+		if firstNonDefault == "" {
+			if fields := strings.Fields(entry); len(fields) > 0 {
+				firstNonDefault = fields[0]
+			}
+		}
+	}
+	if !sawAny {
+		return "", false
+	}
+	return firstNonDefault, sawDefault && firstNonDefault == ""
+}
+
+func parseLocalGemEntries(output string, fn func(id, firstNonDefault string, defaultOnly bool)) {
 	for _, rawLine := range strings.Split(output, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || strings.HasPrefix(line, "***") {
 			continue
 		}
 		m := gemListRegex.FindStringSubmatch(line)
-		if len(m) == 3 {
-			id := m[1]
-			if pm.ValidateGemID(id) != nil {
-				continue
-			}
-			verPart := strings.Split(m[2], ",")[0]
-			verPart = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(verPart), "default:"))
-			if fields := strings.Fields(verPart); len(fields) > 0 {
-				verPart = fields[0]
-			}
-			pkgs = append(pkgs, pm.InstalledPackage{
-				Name:        id,
-				ID:          id,
-				Version:     verPart,
-				ManagerName: "gem",
-			})
+		if len(m) != 3 {
+			continue
 		}
+		id := m[1]
+		if pm.ValidateGemID(id) != nil {
+			continue
+		}
+		firstNonDefault, defaultOnly := parseGemVersionEntries(m[2])
+		fn(id, firstNonDefault, defaultOnly)
 	}
+}
+
+func parseDefaultOnlyGems(output string) map[string]bool {
+	defaultOnlyMap := make(map[string]bool)
+	parseLocalGemEntries(output, func(id, _ string, defaultOnly bool) {
+		if defaultOnly {
+			defaultOnlyMap[id] = true
+		}
+	})
+	return defaultOnlyMap
+}
+
+func parseGemList(output string) []pm.InstalledPackage {
+	var pkgs []pm.InstalledPackage
+	parseLocalGemEntries(output, func(id, verPart string, defaultOnly bool) {
+		if defaultOnly || verPart == "" {
+			return
+		}
+		pkgs = append(pkgs, pm.InstalledPackage{
+			Name:        id,
+			ID:          id,
+			Version:     verPart,
+			ManagerName: "gem",
+		})
+	})
 
 	sort.Slice(pkgs, func(i, j int) bool {
 		return strings.ToLower(pkgs[i].ID) < strings.ToLower(pkgs[j].ID)
