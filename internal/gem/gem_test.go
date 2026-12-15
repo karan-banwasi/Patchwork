@@ -266,7 +266,7 @@ func TestFindDarwinGemPath(t *testing.T) {
 
 	t.Run("skips /usr/bin ahead of homebrew ruby", func(t *testing.T) {
 		files := map[string]fakeFileInfo{
-			"/usr/bin/gem":               {name: "gem", mode: 0o755},
+			"/usr/bin/gem":                   {name: "gem", mode: 0o755},
 			"/opt/homebrew/opt/ruby/bin/gem": {name: "gem", mode: 0o755},
 		}
 		statFn := func(p string) (os.FileInfo, error) {
