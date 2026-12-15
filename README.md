@@ -505,6 +505,8 @@ At most once every 24 hours (cached in `selfupdate-cache.json`), interactive `pw
 
 Passive update checks are automatically suppressed in `--offline`, `--json`, `--quiet`, `--bar`, and `CI=true` environments, and can be opted out at any time via `PATCHWORK_NO_UPDATE_CHECK=1`, `DO_NOT_TRACK=1`, or `PATCHWORK_OFFLINE=1` (or routed directly to GitHub with `PATCHWORK_UPDATE_CHECK_URL=off`).
 
+For full details on local storage, retention and deletion controls, network destinations, and aggregate update-check proxy metrics, see [PRIVACY.md](PRIVACY.md).
+
 ## Development
 
 ### Development with Nix
