@@ -35,7 +35,7 @@
       packages = forAllSystems (
         { pkgs, buildGoModule, ... }:
         let
-          version = "0.4.0";
+          version = "0.5.0";
           pw = buildGoModule {
             pname = "pw";
             inherit version;

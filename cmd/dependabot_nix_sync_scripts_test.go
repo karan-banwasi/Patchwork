@@ -1027,7 +1027,7 @@ func TestPushNixVendorHashScript(t *testing.T) {
 		t.Run("extra line edit in flake.nix", func(t *testing.T) {
 			tr := setupTestNixRepo(t)
 			updated := updateRepoFlakeHash(t, tr)
-			updated = bytes.Replace(updated, []byte(`version = "0.4.0";`), []byte(`version = "0.4.1";`), 1)
+			updated = regexp.MustCompile(`version = "[^"]+";`).ReplaceAll(updated, []byte(`version = "999.0.0-test";`))
 			if err := os.WriteFile(filepath.Join(tr.dir, "flake.nix"), updated, 0644); err != nil {
 				t.Fatalf("failed to write flake.nix: %v", err)
 			}
