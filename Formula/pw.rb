@@ -1,30 +1,30 @@
 class Pw < Formula
   desc "Cross-platform CLI tool to check and manage package updates across multiple package managers"
   homepage "https://github.com/karan-banwasi/Patchwork"
-  version "0.4.0"
+  version "0.5.0"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.4.0/pw-darwin-arm64", using: :nounzip
-      sha256 "29406930c77fb8990c86558fb61590744f6307783efccdd612dba232d7675ce3"
+      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.5.0/pw-darwin-arm64", using: :nounzip
+      sha256 "86225b76ae44608c786ea5841a4c7a24da9fa54cd751e54ee69b3e3e88f0fe53"
     end
 
     on_intel do
-      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.4.0/pw-darwin-amd64", using: :nounzip
-      sha256 "2f7097c6a09e61f98d9d69dd50c03d5636b6ce71283dc39efd0cf6a1fa104152"
+      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.5.0/pw-darwin-amd64", using: :nounzip
+      sha256 "01bc1ce358faa907b85b30f009be0eb00d523bf1f281f8cfd70cd9fce9ea03b9"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.4.0/pw-linux-arm64", using: :nounzip
-      sha256 "6e9663424ceca9700d2a275b999b11792890fb19c1d529d62141120a5dd039c4"
+      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.5.0/pw-linux-arm64", using: :nounzip
+      sha256 "729d14a606375a3af7ba7f9094870617599701a3635b56222067fb90cf00508b"
     end
 
     on_intel do
-      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.4.0/pw-linux-amd64", using: :nounzip
-      sha256 "6003deba509a5c7d866dd7cb01f4eb8c92df54c9e1f82ea26a30f70509e4214a"
+      url "https://github.com/karan-banwasi/Patchwork/releases/download/v0.5.0/pw-linux-amd64", using: :nounzip
+      sha256 "fb4c393b56a769f362e689d0b4ec2367514131a7d11790943642bffc60f6c5d4"
     end
   end
 
