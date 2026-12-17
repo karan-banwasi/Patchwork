@@ -43,6 +43,7 @@ class Pw < Formula
         Hardware::CPU.arm? ? "pw-linux-arm64" : "pw-linux-amd64"
       end
       bin.install binary => "pw"
+      chmod 0755, bin/"pw"
     end
     generate_completions_from_executable(bin/"pw", "completion")
   end

@@ -168,7 +168,7 @@ func detectManagedInstall(exePath string) error {
 	case strings.Contains(normalized, `\chocolatey\bin\`) || strings.Contains(normalized, `\chocolatey\lib\`):
 		return fmt.Errorf("patchwork was installed with Chocolatey; run: choco upgrade patchwork (or pass --force to override)")
 	case strings.Contains(slashLower, "/cellar/patchwork/") || strings.Contains(slashLower, "/cellar/pw/") || strings.Contains(slashLower, "/opt/homebrew/") || strings.Contains(slashLower, "/home/linuxbrew/") || strings.Contains(slashLower, "/.linuxbrew/"):
-		return fmt.Errorf("patchwork was installed with Homebrew; run: brew upgrade pw (or pass --force to override)")
+		return fmt.Errorf("patchwork was installed with Homebrew; run: brew update && brew upgrade pw (or pass --force to override)")
 	case strings.HasPrefix(slashLower, "/snap/") || strings.Contains(slashLower, "/snap/bin/"):
 		return fmt.Errorf("patchwork was installed with Snap; run: snap refresh pw (or pass --force to override)")
 	case strings.Contains(slashLower, "/nix/store/"):
