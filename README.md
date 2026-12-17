@@ -97,7 +97,7 @@ brew tap karan-banwasi/patchwork https://github.com/karan-banwasi/Patchwork
 brew install karan-banwasi/patchwork/pw
 ```
 
-Stable releases install prebuilt binaries for macOS (Apple Silicon & Intel) and Linux (`amd64` & `arm64`) with no Go compiler required (`--HEAD` builds from source). Patchwork also natively queries and manages Homebrew formulae and casks out of the box (`pw check -m brew`, `pw upgrade -m brew`). When Patchwork is installed via Homebrew prefix, `pw self-update` recognizes the installation and prompts `brew upgrade pw`.
+Stable releases install prebuilt binaries for macOS (Apple Silicon & Intel) and Linux (`amd64` & `arm64`) with no Go compiler required (`--HEAD` builds from source). Patchwork also natively queries and manages Homebrew formulae and casks out of the box (`pw check -m brew`, `pw upgrade -m brew`). When Patchwork is installed via Homebrew prefix, `pw self-update` recognizes the installation and prompts `brew update && brew upgrade pw`.
 
 #### Manual Download (Pre-compiled Binary via curl)
 Download the pre-compiled standalone binary for your platform and architecture directly to `/usr/local/bin` (or `~/.local/bin`):

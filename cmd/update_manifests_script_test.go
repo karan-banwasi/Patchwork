@@ -75,6 +75,7 @@ func assertUpdatedFormula(t *testing.T, tmpRoot, version, tag, shaDarwinArm64, s
 		`url "https://github.com/karan-banwasi/Patchwork/releases/download/` + tag + `/pw-linux-amd64", using: :nounzip`,
 		`sha256 "` + strings.ToLower(shaLinuxAmd64) + `"`,
 		`url "https://github.com/karan-banwasi/Patchwork.git", branch: "main"`,
+		`chmod 0755, bin/"pw"`,
 	}
 	for _, want := range wantFragments {
 		if !strings.Contains(formulaText, want) {

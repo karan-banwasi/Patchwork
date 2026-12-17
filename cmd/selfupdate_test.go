@@ -368,12 +368,12 @@ func TestDetectManagedInstall(t *testing.T) {
 	}
 
 	brewExe := `/opt/homebrew/Cellar/patchwork/1.0.0/bin/pw`
-	if err := detectManagedInstall(brewExe); err == nil || !strings.Contains(err.Error(), "brew upgrade") {
+	if err := detectManagedInstall(brewExe); err == nil || !strings.Contains(err.Error(), "brew update && brew upgrade pw") {
 		t.Errorf("expected brew managed install error, got: %v", err)
 	}
 
 	intelBrewExe := `/usr/local/Cellar/pw/0.3.3/bin/pw`
-	if err := detectManagedInstall(intelBrewExe); err == nil || !strings.Contains(err.Error(), "brew upgrade") {
+	if err := detectManagedInstall(intelBrewExe); err == nil || !strings.Contains(err.Error(), "brew update && brew upgrade pw") {
 		t.Errorf("expected Intel macOS Cellar/pw brew managed install error, got: %v", err)
 	}
 
