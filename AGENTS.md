@@ -54,3 +54,19 @@ Patchwork is a cross-platform CLI utility designed to iterate through packages t
 - **Error Handling**: Gracefully handle errors when a package manager is not installed on the system; surface partial lookup failures as warnings rather than failing the entire run.
 - **UI Consistency**: Maintain tabular alignment and spacing for terminal output to match native system feel.
 - **CI/CD Validation Invariant**: Whenever changes, commits, or tags are pushed to the remote repository (`origin`), the agent must actively inspect the triggered GitHub Actions workflow runs (`https://api.github.com/repos/karan-banwasi/Patchwork/actions/runs`) and verify that all jobs (e.g., multi-OS tests across Windows, macOS, and Linux, as well as release builds) finish with status `completed` and conclusion `success` before marking any user task as completed. If CI fails, the agent must inspect job logs, resolve the root cause, and re-validate CI until green.
+
+## Correctness and security guarantees
+
+- Trace each policy from CLI and config through planning, driver arguments, verification, history and exit status. Reject unenforceable pins, exact targets, release policies and reviewed plans before mutation. Never fall back to an unconstrained operation for a constrained target.
+- Preserve ecosystem-specific package identity, source, architecture and version semantics. Test exact identity separately from version ordering. Distinguish installing, upgrading, activating and rolling back a version.
+- Treat command completion and verified installation as separate outcomes. Report missing or ambiguous evidence explicitly. Never record unverified work as verified success or silently omit audit coverage gaps.
+- Honor offline mode during discovery, execution, retries, fallback and verification. Reject unsupported operations before network access. Document limits on controlling third-party scripts.
+- Check trust and permission boundaries, lock scope, concurrent execution, cancellation, partial failures and recovery. Keep the last recoverable copy until replacement succeeds. Test cleanup after both success and failure.
+
+## Implementation and review workflow
+
+1. Define observable acceptance criteria and failure cases before implementation. Split broad changes into independently testable stages. Preserve CLI, JSON and exit-code compatibility or document intentional changes.
+2. Maintain a per-manager capability matrix alongside `pw doctor --capabilities` and the upgrade safety documentation. Cover exact installation and upgrade, rollback, bulk execution, offline behavior, inventory and security advisories. Verify changed claims against upstream documentation and representative output for supported versions. An interface or mock alone cannot establish support.
+3. Add regression tests for each defect fixed. Exercise unsupported capabilities, mixed constrained and unconstrained batches, interacting policies, permission failures and cancellation where relevant. Assert resulting state and side effects as well as command arguments.
+4. Review the complete diff against the acceptance criteria in a separate pass. Try to disprove each guarantee with negative cases. Seek independent review for security-sensitive or substantial architectural changes and disclose any review gaps.
+5. Run focused tests, the full Go suite, race checks where supported, platform lint and relevant integration tests. Use isolated fixtures for destructive operations. Follow the CI/CD validation invariant above and report untested platforms, assumptions and pending checks explicitly.

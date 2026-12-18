@@ -137,7 +137,7 @@ func (e *Executor) verifyGroup(ctx context.Context, m pm.Manager, items []indexe
 			continue
 		}
 		key := strings.ToLower(i.pkg.Id)
-		actual, exists := installed[key]
+		actual := installed[key]
 		expected := i.pkg.AvailableVersion
 		if actual != "" {
 			r.Package.AvailableVersion = actual
@@ -146,15 +146,13 @@ func (e *Executor) verifyGroup(ctx context.Context, m pm.Manager, items []indexe
 		switch {
 		case err != nil:
 			r.Error = fmt.Errorf("cannot verify %s: %w", i.pkg.Id, err)
-		case actual == "" || strings.EqualFold(actual, "unknown"):
-			if expected == "" && exists && !requiresExact {
-				break
-			}
+		case strings.TrimSpace(actual) == "" || strings.EqualFold(strings.TrimSpace(actual), "unknown"):
 			r.Error = fmt.Errorf("cannot verify installed version of %s", i.pkg.Id)
 		case expected != "":
 			cmp := version.Compare(m.Name(), actual, expected)
 			switch {
-			case actual == expected || cmp == 0:
+			// Ordering ignores build metadata. Reviewed targets require identity.
+			case actual == expected || (!requiresExact && cmp == 0):
 			case !requiresExact && strings.EqualFold(m.Name(), "brew") && strings.EqualFold(expected, "HEAD") && strings.HasPrefix(strings.ToUpper(actual), "HEAD-"):
 			case !requiresExact && cmp > 0 && (i.pkg.Version == "" || version.IsUpgrade(m.Name(), i.pkg.Version, actual)):
 			default:

@@ -36,7 +36,7 @@ const (
 	metadataTimeout        = 30 * time.Second
 	binaryDownloadTime     = 10 * time.Minute
 	selfUpdateBackupPrefix = ".pw-selfupdate-backup-"
-	selfUpdateBackupMarker = ".patchwork-backup"
+	selfUpdateBackupMarker = ".patchwork-replaced"
 
 	channelStable     = "stable"
 	channelPrerelease = "prerelease"
@@ -54,6 +54,45 @@ func selfUpdateLockPath(exePath string) (string, error) {
 		return "", errors.New("private cache directory unavailable")
 	}
 	return filepath.Join(base, "locks", fmt.Sprintf("selfupdate-%x", sum[:8])), nil
+}
+
+func replaceWindowsBinary(exePath, tmpPath string, rename func(string, string) error) error {
+	exeDir := filepath.Dir(exePath)
+	cleanupStaleWindowsBackups(exeDir)
+	backupDir, err := os.MkdirTemp(exeDir, selfUpdateBackupPrefix+"*")
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	oldPath := filepath.Join(backupDir, "pw.exe")
+
+	if err := rename(exePath, oldPath); err != nil {
+		_ = os.Remove(backupDir)
+		_ = os.Remove(tmpPath)
+		if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
+			return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+		}
+		return fmt.Errorf("failed to move running binary: %w", err)
+	}
+
+	if err := rename(tmpPath, exePath); err != nil {
+		_ = os.Remove(tmpPath)
+		if restoreErr := rename(oldPath, exePath); restoreErr != nil {
+			return fmt.Errorf("replacement failed (%w), recover original from %s: %w", err, oldPath, restoreErr)
+		}
+		_ = os.Remove(backupDir)
+		return fmt.Errorf("failed to replace binary with new version: %w", err)
+	}
+
+	// Best-effort cleanup of .old binary (on Windows this may remain until next update)
+	if rmErr := os.Remove(oldPath); rmErr == nil || os.IsNotExist(rmErr) {
+		_ = os.Remove(backupDir)
+	} else {
+		// Only completed replacements are safe to collect. Older markers
+		// were written before replacement and may identify a recovery copy.
+		_ = os.WriteFile(filepath.Join(backupDir, selfUpdateBackupMarker), []byte("pw"), 0600)
+	}
+	return nil
 }
 
 func cleanupStaleWindowsBackups(exeDir string) {
@@ -733,45 +772,8 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 	}
 
 	if goos == "windows" {
-		cleanupStaleWindowsBackups(exeDir)
-		backupDir, err := os.MkdirTemp(exeDir, selfUpdateBackupPrefix+"*")
-		if err != nil {
-			_ = os.Remove(tmpPath)
+		if err := replaceWindowsBinary(exePath, tmpPath, os.Rename); err != nil {
 			return err
-		}
-		markerPath := filepath.Join(backupDir, selfUpdateBackupMarker)
-		if err := os.WriteFile(markerPath, []byte("pw"), 0600); err != nil {
-			_ = os.Remove(backupDir)
-			_ = os.Remove(tmpPath)
-			return err
-		}
-		oldPath := filepath.Join(backupDir, "pw.exe")
-
-		if err := os.Rename(exePath, oldPath); err != nil {
-			_ = os.Remove(markerPath)
-			_ = os.Remove(backupDir)
-			_ = os.Remove(tmpPath)
-			if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
-				return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
-			}
-			return fmt.Errorf("failed to move running binary: %w", err)
-		}
-
-		if err := os.Rename(tmpPath, exePath); err != nil {
-			// Rollback
-			if restoreErr := os.Rename(oldPath, exePath); restoreErr != nil {
-				return fmt.Errorf("replacement failed (%w), recover original from %s: %w", err, oldPath, restoreErr)
-			}
-			_ = os.Remove(markerPath)
-			_ = os.Remove(backupDir)
-			_ = os.Remove(tmpPath)
-			return fmt.Errorf("failed to replace binary with new version: %w", err)
-		}
-
-		// Best-effort cleanup of .old binary (on Windows this may remain until next update)
-		if rmErr := os.Remove(oldPath); rmErr == nil || os.IsNotExist(rmErr) {
-			_ = os.Remove(markerPath)
-			_ = os.Remove(backupDir)
 		}
 	} else {
 		if err := os.Rename(tmpPath, exePath); err != nil {

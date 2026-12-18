@@ -714,3 +714,44 @@ func TestTransitiveManagerOrderingWithMissingMiddle(t *testing.T) {
 		t.Fatalf("expected a failure to block c transitively, got summary=%+v order=%v", summary, order)
 	}
 }
+
+type observedVersionManager struct {
+	mockBulkAndExactManager
+	actual string
+}
+
+func (m *observedVersionManager) ListInstalled(context.Context) ([]pm.InstalledPackage, error) {
+	return []pm.InstalledPackage{{ID: "sample", Version: m.actual}}, nil
+}
+
+func TestExecutorVerificationEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, expected, actual string
+		exact                  bool
+		wantError              string
+	}{
+		{"different local build", "2.0+cpu", "2.0+gpu", true, "expected 2.0+cpu"},
+		{"same local build", "2.0+cpu", "2.0+cpu", true, ""},
+		{"newer exact", "2.0", "2.1", true, "expected 2.0"},
+		{"newer unconstrained", "2.0", "2.1", false, ""},
+		{"unknown", "", "unknown", false, "cannot verify"},
+		{"blank", "", "", false, "cannot verify"},
+		{"padded unknown", "", " UNKNOWN ", false, "cannot verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &observedVersionManager{actual: tc.actual}
+			m.name, m.available = "uv", true
+			reg := pm.NewRegistry(m)
+			plan := NewPlan(reg, []pm.PackageUpdate{{ManagerName: m.name, Id: "sample", Version: "1.0", AvailableVersion: tc.expected}}, nil)
+			plan.RequireExact = tc.exact
+			s := NewExecutor(reg, nil, nil).Execute(t.Context(), plan)
+			if tc.wantError == "" {
+				if s.Succeeded != 1 {
+					t.Fatalf("expected success: %+v", s)
+				}
+			} else if s.Failed != 1 || s.Succeeded != 0 || s.Results[0].Error == nil || !strings.Contains(s.Results[0].Error.Error(), tc.wantError) {
+				t.Fatalf("expected failure containing %q: %+v", tc.wantError, s)
+			}
+		})
+	}
+}

@@ -2255,3 +2255,62 @@ func TestSelfUpdate_UpToDateSkipsLockAndCleansMarkedWindowsBackups(t *testing.T)
 		t.Fatalf("expected unmarked dir untouched, stat err=%v", err)
 	}
 }
+
+func TestCleanupPreservesLegacyRecoveryBackup(t *testing.T) {
+	root := t.TempDir()
+	dir, err := os.MkdirTemp(root, selfUpdateBackupPrefix+"*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Older releases wrote this marker before attempting replacement.
+	for name, data := range map[string]string{".patchwork-backup": "pw", "pw.exe": "original"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanupStaleWindowsBackups(root)
+	if data, err := os.ReadFile(filepath.Join(dir, "pw.exe")); err != nil || string(data) != "original" {
+		t.Fatalf("lost recovery copy: %q, %v", data, err)
+	}
+}
+
+func TestWindowsReplacementRecovery(t *testing.T) {
+	for _, scenario := range []string{"success", "rollback", "failed rollback"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			exe, tmp := filepath.Join(root, "pw.exe"), filepath.Join(root, "new.exe")
+			for path, data := range map[string]string{exe: "original", tmp: "new"} {
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var backup string
+			err := replaceWindowsBinary(exe, tmp, func(from, to string) error {
+				if from == exe {
+					backup = to
+				}
+				if scenario == "failed rollback" && to == exe || scenario == "rollback" && from == tmp {
+					return os.ErrPermission
+				}
+				return os.Rename(from, to)
+			})
+			if (err == nil) != (scenario == "success") {
+				t.Fatalf("replacement error: %v", err)
+			}
+			cleanupStaleWindowsBackups(root)
+			path, want := exe, "original"
+			if scenario == "success" {
+				want = "new"
+			}
+			if scenario == "failed rollback" {
+				path = backup
+				if !strings.Contains(err.Error(), backup) {
+					t.Fatalf("missing recovery path: %v", err)
+				}
+			}
+			if data, readErr := os.ReadFile(path); readErr != nil || string(data) != want {
+				t.Fatalf("expected %s at %s, got %q, %v", want, path, data, readErr)
+			}
+		})
+	}
+}
