@@ -33,13 +33,15 @@ on:
       - 'scripts/validate-dependabot-nix-sync.sh'
       - 'scripts/push-nix-vendor-hash.sh'
       - '.github/workflows/nix.yml'
+  schedule:
+    - cron: '17 8 * * 0' # Sunday UTC
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: nix-${{ github.ref }}
+  group: nix-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -50,7 +52,7 @@ jobs:
       matrix_os: ${{ steps.filter.outputs.matrix_os }}
     steps:
       - name: Checkout Code
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -60,18 +62,20 @@ jobs:
         id: filter
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo 'matrix_os=["ubuntu-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          CHANGED=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- flake.nix flake.lock .github/workflows/nix.yml)
-          if [ -n "$CHANGED" ]; then
-            echo 'matrix_os=["ubuntu-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
-          else
+          # Compare push endpoints directly, including multi-commit pushes.
+          range=""
+          case "$EVENT_NAME" in
+            pull_request) range="${BASE_SHA}...${HEAD_SHA}" ;;
+            push) range="${BASE_SHA}..${HEAD_SHA}" ;;
+          esac
+          # Manual, weekly and unavailable base revisions get full coverage.
+          if [ -n "$range" ] && git diff --quiet "$range" -- flake.nix flake.lock .github/workflows/nix.yml; then
             echo 'matrix_os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix_os=["ubuntu-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
           fi
 
   nix-ci:
