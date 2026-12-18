@@ -50,6 +50,7 @@ type ProfilePackage struct {
 
 // Profile represents a portable machine package profile including installed packages and pins.
 type Profile struct {
+	Locked        bool              `json:"locked,omitempty"`
 	SchemaVersion string            `json:"schema_version"`
 	CreatedAt     time.Time         `json:"created_at"`
 	Packages      []ProfilePackage  `json:"packages"`
@@ -165,6 +166,9 @@ func parseProfileJSON(data []byte) (Profile, error) {
 		}
 		if err := validateProfileID(p.Packages[i].ID); err != nil {
 			return Profile{}, fmt.Errorf("profile package at index %d: %w", i, err)
+		}
+		if p.Locked && p.Packages[i].Version == "" {
+			return Profile{}, fmt.Errorf("missing locked version of %s", p.Packages[i].ID)
 		}
 		if err := pm.ValidateOptionalVersion(p.Packages[i].Version); err != nil {
 			return Profile{}, fmt.Errorf("profile package at index %d: %w", i, err)

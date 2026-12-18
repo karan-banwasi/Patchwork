@@ -289,10 +289,15 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 
 	targetResults := make([]Result, len(plan.Targets))
 
+	phase1Groups, serial := orderGroups(phase1Groups, e.Registry)
+	phase2Groups, _ = orderGroups(phase2Groups, e.Registry)
 	// Phase 1: Non-deferred managers
 	if len(phase1Groups) > 0 {
-		if e.Concurrency == 1 || len(phase1Groups) == 1 {
+		if serial || e.Concurrency == 1 || len(phase1Groups) == 1 {
 			for _, g := range phase1Groups {
+				if dependencyFailed(g, e.Registry, targetResults) {
+					continue
+				}
 				e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults)
 			}
 		} else {
@@ -341,6 +346,9 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 
 	// Phase 2: Deferred packages run sequentially after all non-deferred managers finish
 	for _, g := range phase2Groups {
+		if dependencyFailed(g, e.Registry, targetResults) {
+			continue
+		}
 		if ctx.Err() != nil {
 			markGroupCanceled(g.items, ctx.Err(), targetResults)
 			continue
@@ -375,6 +383,13 @@ func (e *Executor) executeManagerGroup(
 	restoreErr io.Writer,
 	targetResults []Result,
 ) {
+	if len(items) > 0 && e.Registry != nil {
+		m, _ := e.Registry.GetManager(items[0].pkg.ManagerName)
+		if _, ok := m.(pm.Lister); ok && (!e.Registry.Offline || pm.CanUpgradeOffline(m)) {
+			defer e.verifyGroup(ctx, m, items, targetResults, errOut)
+			ctx = pm.WithBulkInventory(ctx, func(c context.Context) (map[string]string, error) { return Inventory(c, e.Registry, m) }, groupVersions(items))
+		}
+	}
 	for i := 0; i < len(items); i++ {
 		if ctx.Err() != nil {
 			markGroupCanceled(items[i:], ctx.Err(), targetResults)
@@ -398,6 +413,12 @@ func (e *Executor) executeManagerGroup(
 			continue
 		}
 
+		if e.Registry.Offline && !pm.CanUpgradeOffline(mgr) {
+			err := fmt.Errorf("%s does not support offline upgrades", mgr.Name())
+			fmt.Fprintln(errOut, err)
+			targetResults[item.origIdx] = Result{Package: pkg, Status: StatusFailed, Error: err}
+			continue
+		}
 		if ioCfg, ok := mgr.(pm.IOConfigurable); ok {
 			ioCfg.SetIO(stdin, out, errOut)
 		}
@@ -414,7 +435,8 @@ func (e *Executor) executeManagerGroup(
 
 		detailed, isDetailed := mgr.(pm.DetailedBulkUpgrader)
 		bulk, isBulk := mgr.(pm.BulkUpgrader)
-		if isDetailed || isBulk {
+		exact, versioned := mgr.(pm.VersionedUpgrader)
+		if !versioned && (isDetailed || isBulk) {
 			var batchItems []indexedTarget
 			var batchIDs []string
 			j := i
@@ -449,7 +471,7 @@ func (e *Executor) executeManagerGroup(
 						for _, bi := range batchItems {
 							br, found := resMap[strings.ToLower(bi.pkg.Id)]
 							if found && br.Succeeded {
-								fmt.Fprintf(out, "Successfully upgraded %s\n", bi.pkg.Id)
+								fmt.Fprintf(out, "Upgrade command completed for %s\n", bi.pkg.Id)
 								targetResults[bi.origIdx] = Result{
 									Package:  bi.pkg,
 									Status:   StatusSucceeded,
@@ -485,7 +507,7 @@ func (e *Executor) executeManagerGroup(
 								Error:    err,
 							}
 						} else {
-							fmt.Fprintf(out, "Successfully upgraded %s\n", bi.pkg.Id)
+							fmt.Fprintf(out, "Upgrade command completed for %s\n", bi.pkg.Id)
 							targetResults[bi.origIdx] = Result{
 								Package:  bi.pkg,
 								Status:   StatusSucceeded,
@@ -501,7 +523,12 @@ func (e *Executor) executeManagerGroup(
 
 		fmt.Fprintf(out, "\n--- Upgrading: %s (%s) ---\n", pkg.Id, pkg.ManagerName)
 		start := time.Now()
-		err := mgr.UpgradePackage(ctx, pkg.Id)
+		var err error
+		if versioned && pkg.AvailableVersion != "" {
+			err = exact.UpgradeTo(ctx, pkg.Id, pkg.AvailableVersion)
+		} else {
+			err = mgr.UpgradePackage(ctx, pkg.Id)
+		}
 		dur := time.Since(start)
 		if err != nil {
 			fmt.Fprintf(errOut, "Error upgrading %s: %v\n", pkg.Id, err)
@@ -512,7 +539,7 @@ func (e *Executor) executeManagerGroup(
 				Error:    err,
 			}
 		} else {
-			fmt.Fprintf(out, "Successfully upgraded %s\n", pkg.Id)
+			fmt.Fprintf(out, "Upgrade command completed for %s\n", pkg.Id)
 			targetResults[item.origIdx] = Result{
 				Package:  pkg,
 				Status:   StatusSucceeded,

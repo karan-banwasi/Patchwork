@@ -639,3 +639,30 @@ func TestConfig_Unset(t *testing.T) {
 		t.Errorf("expected error for unknown key")
 	}
 }
+
+func TestIntersectPins(t *testing.T) {
+	pins := []PinEntry{{ID: "demo", Version: "<2.0.0"}, {ID: "demo", Manager: "npm"}}
+	for range 2 {
+		c := Config{Pins: pins}
+		if _, blocked := c.MatchPin("npm", "demo", "", "1.0.1"); !blocked {
+			t.Fatal("scoped pin bypassed")
+		}
+		pins[0], pins[1] = pins[1], pins[0]
+	}
+}
+
+func TestManagerSettingsRoundTrip(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.json")
+	cfg := Config{Managers: map[string]pm.ManagerSettings{"npm": {Timeout: "5s", Retries: 2, After: []string{"brew"}}}}
+	if err := cfg.SaveTo(p); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadFrom(p)
+	if err != nil || c.Managers["npm"].Retries != 2 {
+		t.Fatal(c, err)
+	}
+	cfg.Managers["brew"] = pm.ManagerSettings{After: []string{"npm"}}
+	if pm.ValidateSettings(cfg.Managers) == nil {
+		t.Fatal("cycle accepted")
+	}
+}

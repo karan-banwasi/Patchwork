@@ -107,6 +107,17 @@ func parseIsolatedUpgradeStatus(id string, statusContent string, readErr error, 
 
 // UpgradePackage upgrades a specific package by its ID.
 func (w *WingetManager) UpgradePackage(ctx context.Context, id string) error {
+	return w.upgrade(ctx, id, "")
+}
+
+func (w *WingetManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return w.upgrade(ctx, id, v)
+}
+
+func (w *WingetManager) upgrade(ctx context.Context, id, v string) error {
 	if err := w.ValidateID(id); err != nil {
 		return err
 	}
@@ -117,6 +128,9 @@ func (w *WingetManager) UpgradePackage(ctx context.Context, id string) error {
 	}
 
 	args := buildUpgradeArgsWithOptions(id, w.AcceptAgreements)
+	if v != "" {
+		args = append(args, "--version", v)
+	}
 	cleanId := strings.ToLower(strings.TrimSpace(id))
 	stdout := w.stdout
 	if stdout == nil {

@@ -253,3 +253,5 @@ func parsePnpmOutdatedJSON(output string) ([]pm.PackageUpdate, error) {
 
 	return updates, nil
 }
+
+func (*PnpmManager) SupportsOfflineUpgrade() bool { return true }

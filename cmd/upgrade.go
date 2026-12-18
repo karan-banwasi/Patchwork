@@ -8,9 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/application"
 	"github.com/karan-banwasi/patchwork/internal/config"
+	"github.com/karan-banwasi/patchwork/internal/disk"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
-	"github.com/karan-banwasi/patchwork/internal/history"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
 	semver "github.com/karan-banwasi/patchwork/internal/version"
@@ -18,6 +19,7 @@ import (
 )
 
 type upgradeOptions struct {
+	policy           releasePolicy
 	all              bool
 	json             bool
 	manager          string
@@ -50,7 +52,7 @@ func maybePrintWingetAgreementsNotice(out io.Writer, pkgs []pm.PackageUpdate, ac
 	}
 }
 
-func filterUpgradeCandidates(pkgs []pm.PackageUpdate, ignorePins bool, exclude []string, level string, pinWarnOut io.Writer) ([]pm.PackageUpdate, []upgrade.Result, []upgrade.Result, error) {
+func (opts *upgradeOptions) candidates(cmd *cobra.Command, r *pm.Registry, pkgs []pm.PackageUpdate, ignorePins bool, pinWarnOut io.Writer) ([]pm.PackageUpdate, []upgrade.Result, []upgrade.Result, error) {
 	allowed, pinSkipped, err := upgrade.FilterPins(pkgs, ignorePins)
 	if err != nil {
 		return nil, nil, nil, err
@@ -60,14 +62,16 @@ func filterUpgradeCandidates(pkgs []pm.PackageUpdate, ignorePins bool, exclude [
 			fmt.Fprintf(pinWarnOut, "Warning: package %q is pinned; skipping (pass --include-pinned or --force to override)\n", sr.Package.Id)
 		}
 	}
-	allowed, policySkipped, err := upgrade.FilterPolicies(allowed, exclude, level)
+	allowed, policySkipped, err := upgrade.FilterPolicies(allowed, opts.exclude, opts.level)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return allowed, pinSkipped, policySkipped, nil
+	allowed, policySkipped, err = opts.policy.filter(cmd, r, allowed, policySkipped)
+	return allowed, pinSkipped, policySkipped, err
 }
 
 func newUpgradeCmd() *cobra.Command {
+	var minimumFree uint64
 	opts := upgradeOptions{
 		acceptAgreements: true,
 	}
@@ -91,7 +95,11 @@ func newUpgradeCmd() *cobra.Command {
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
 			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
-			configureRegistryIO(registry, cmd.InOrStdin(), out, errOut)
+			managerOut := out
+			if opts.json {
+				managerOut = io.Discard
+			}
+			configureRegistryIO(registry, cmd.InOrStdin(), managerOut, errOut)
 
 			ignorePins := opts.includePinned || opts.force
 			if cfgErr != nil {
@@ -126,6 +134,9 @@ func newUpgradeCmd() *cobra.Command {
 				registry.SetOffline(true)
 			}
 
+			if err := opts.policy.validate(registry.Offline); err != nil {
+				return err
+			}
 			if opts.timeout > 0 {
 				registry.FetchTimeout = opts.timeout
 			}
@@ -158,7 +169,7 @@ func newUpgradeCmd() *cobra.Command {
 					fmt.Fprintf(errOut, "Warning: %v\n", w)
 				}
 
-				allowed, pinSkipped, policySkipped, err := filterUpgradeCandidates(updates, ignorePins, opts.exclude, opts.level, nil)
+				allowed, pinSkipped, policySkipped, err := opts.candidates(cmd, registry, updates, ignorePins, nil)
 				if err != nil {
 					return err
 				}
@@ -198,7 +209,13 @@ func newUpgradeCmd() *cobra.Command {
 						seenArgs[key] = true
 						pkgs = append(pkgs, pm.PackageUpdate{Name: packageId, Id: packageId, ManagerName: mgr.Name()})
 					}
-					allowed, pinSkipped, policySkipped, err := filterUpgradeCandidates(pkgs, ignorePins, opts.exclude, opts.level, errOut)
+					if opts.dryRun {
+						registry.SkipRefresh = true
+					}
+					if err := upgrade.ResolveExplicit(cmd.Context(), registry, mgr, pkgs, errOut); err != nil {
+						return err
+					}
+					allowed, pinSkipped, policySkipped, err := opts.candidates(cmd, registry, pkgs, ignorePins, errOut)
 					if err != nil {
 						return err
 					}
@@ -270,7 +287,7 @@ func newUpgradeCmd() *cobra.Command {
 						})
 					}
 
-					allowed, pinnedSkipped, policySkipped, err := filterUpgradeCandidates(matched, ignorePins, opts.exclude, opts.level, errOut)
+					allowed, pinnedSkipped, policySkipped, err := opts.candidates(cmd, registry, matched, ignorePins, errOut)
 					if err != nil {
 						return err
 					}
@@ -315,7 +332,7 @@ func newUpgradeCmd() *cobra.Command {
 					fmt.Fprintf(errOut, "Warning: %v\n", w)
 				}
 
-				allowed, pinSkipped, policySkipped, err := filterUpgradeCandidates(updates, ignorePins, opts.exclude, opts.level, nil)
+				allowed, pinSkipped, policySkipped, err := opts.candidates(cmd, registry, updates, ignorePins, nil)
 				if err != nil {
 					return err
 				}
@@ -403,6 +420,12 @@ func newUpgradeCmd() *cobra.Command {
 				return nil
 			}
 
+			if err := disk.Require(os.TempDir(), minimumFree); err != nil {
+				return err
+			}
+			if err := upgrade.ValidateTargets(registry, plan.Targets, cfg, opts.level, ignorePins, opts.policy.active()); err != nil {
+				return err
+			}
 			if !opts.json {
 				maybePrintWingetAgreementsNotice(out, plan.Targets, opts.acceptAgreements)
 				if opts.changelog {
@@ -446,7 +469,7 @@ func newUpgradeCmd() *cobra.Command {
 			executor.Stdin = cmd.InOrStdin()
 			executor.Concurrency = opts.concurrency
 			summary := executor.Execute(cmd.Context(), plan)
-			if !opts.dryRun && summary.Succeeded > 0 {
+			if summary.Succeeded > 0 || summary.HasFailures() {
 				_ = os.Remove(config.CachePath())
 			}
 			if err := recordUpgradeHistory(summary, opts.manager); err != nil {
@@ -480,6 +503,8 @@ func newUpgradeCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.offline, "offline", false, "Disable network access and upgrade using only local caches")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", 0, "Per-manager timeout when querying updates (0 uses manager defaults)")
 	cmd.Flags().StringSliceVar(&opts.exclude, "exclude", nil, "Exclude packages matching glob pattern (comma-separated or repeatable)")
+	cmd.Flags().Uint64Var(&minimumFree, "minimum-free-bytes", 0, "Require this much free space on the temporary filesystem before upgrades")
+	opts.policy.bind(cmd, "security-only")
 	cmd.Flags().StringVar(&opts.level, "level", "", "Maximum semver bump level to upgrade (patch, minor, major)")
 	cmd.Flags().BoolVar(&opts.changelog, "changelog", false, "Display changelog/release preview URLs before upgrading")
 	cmd.Flags().BoolVarP(&opts.yes, "yes", "y", false, "Skip interactive selection and confirm upgrading all eligible updates")
@@ -491,35 +516,5 @@ func newUpgradeCmd() *cobra.Command {
 }
 
 func recordUpgradeHistory(summary upgrade.Summary, managerFilter string) error {
-	return recordRunHistory(summary, managerFilter, "")
-}
-
-func recordRunHistory(summary upgrade.Summary, managerFilter, mode string) error {
-	items := make([]history.Item, 0, len(summary.Results))
-	for _, r := range summary.Results {
-		item := history.Item{
-			Name:        r.Package.Name,
-			ID:          r.Package.Id,
-			Manager:     r.Package.ManagerName,
-			FromVersion: r.Package.Version,
-			ToVersion:   r.Package.AvailableVersion,
-			Status:      string(r.Status),
-			DurationMs:  r.Duration.Milliseconds(),
-		}
-		if r.Error != nil {
-			item.Error = r.Error.Error()
-		}
-		items = append(items, item)
-	}
-	return history.Append(history.Entry{
-		SchemaVersion: history.SchemaVersion,
-		RunID:         history.NewRunID(),
-		Timestamp:     time.Now().UTC(),
-		Mode:          mode,
-		ManagerFilter: managerFilter,
-		Items:         items,
-		Succeeded:     summary.Succeeded,
-		Failed:        summary.Failed,
-		Skipped:       summary.Skipped,
-	})
+	return application.RecordRunHistory(summary, managerFilter, "")
 }

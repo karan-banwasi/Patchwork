@@ -252,8 +252,14 @@ func (u *UvManager) UpgradePackage(ctx context.Context, id string) error {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	if err := runner.Run(ctx, exe, []string{"tool", "upgrade", id}, u.stdin, stdout, stderr); err != nil {
+	args := []string{"tool", "upgrade", id}
+	if u.offline {
+		args = append(args, "--offline")
+	}
+	if err := runner.Run(ctx, exe, args, u.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("uv tool upgrade failed for %s: %w", id, err)
 	}
 	return nil
 }
+
+func (*UvManager) SupportsOfflineUpgrade() bool { return true }

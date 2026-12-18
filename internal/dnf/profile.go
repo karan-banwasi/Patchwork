@@ -28,7 +28,11 @@ func (d *DnfManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, 
 	}
 
 	var stdout, stderr bytes.Buffer
-	if err := runner.Run(ctx, exe, []string{"list", "--installed", "--quiet"}, nil, &stdout, &stderr); err != nil {
+	args := []string{"list", "--installed", "--quiet"}
+	if d.offline {
+		args = append(args, "--cacheonly")
+	}
+	if err := runner.Run(ctx, exe, args, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg != "" {
 			return nil, fmt.Errorf("dnf list --installed failed: %w (%s)", err, errMsg)

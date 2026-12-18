@@ -2,15 +2,21 @@ package history
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/karan-banwasi/patchwork/internal/config"
+	"github.com/karan-banwasi/patchwork/internal/filelock"
 )
 
 // SchemaVersion is the current schema version for history JSONL entries.
@@ -53,7 +59,7 @@ func HistoryPath() string {
 	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
 		return filepath.Join(dir, "Patchwork", "history.jsonl")
 	}
-	return filepath.Join(os.TempDir(), "patchwork-history.jsonl")
+	return ""
 }
 
 // NewRunID generates a unique, chronologically sortable run identifier.
@@ -82,6 +88,9 @@ func Append(entry Entry) error {
 	if err != nil {
 		return fmt.Errorf("marshal history entry: %w", err)
 	}
+	if len(data) >= 4<<20 {
+		return fmt.Errorf("history record exceeds 4 MiB")
+	}
 	line := append(data, '\n')
 
 	path := HistoryPath()
@@ -89,6 +98,11 @@ func Append(entry Entry) error {
 
 	fileMu.Lock()
 	defer fileMu.Unlock()
+	unlock, lockErr := filelock.Acquire(context.Background(), path)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
 
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return fmt.Errorf("create history directory: %w", err)
@@ -99,9 +113,9 @@ func Append(entry Entry) error {
 		return fmt.Errorf("open history file: %w", err)
 	}
 
-	if err := os.Chmod(path, 0600); err != nil {
-		// Non-fatal on Windows
-		_ = err
+	if err := f.Chmod(0600); err != nil {
+		f.Close()
+		return err
 	}
 
 	if _, err := f.Write(line); err != nil {
@@ -126,7 +140,16 @@ func LoadAll() ([]Entry, error) {
 
 	fileMu.Lock()
 	defer fileMu.Unlock()
+	unlock, lockErr := filelock.Acquire(context.Background(), path)
+	if lockErr != nil {
+		return nil, lockErr
+	}
+	defer unlock()
 
+	return load(path)
+}
+
+func load(path string) ([]Entry, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -137,12 +160,35 @@ func LoadAll() ([]Entry, error) {
 	defer f.Close()
 
 	var entries []Entry
-	scanner := bufio.NewScanner(f)
-	// Allow lines up to 4 MiB for large bulk upgrade runs.
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	reader := bufio.NewReader(f)
+	for {
+		var data []byte
+		oversized := false
+		for {
+			part, more, err := reader.ReadLine()
+			if err == io.EOF {
+				if entries == nil {
+					entries = []Entry{}
+				}
+				return entries, nil
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read history file: %w", err)
+			}
+			if len(data)+len(part) >= 4<<20 {
+				oversized = true
+			}
+			if !oversized {
+				data = append(data, part...)
+			}
+			if !more {
+				break
+			}
+		}
+		if oversized {
+			continue
+		}
+		line := strings.TrimSpace(string(data))
 		if line == "" {
 			continue
 		}
@@ -156,13 +202,36 @@ func LoadAll() ([]Entry, error) {
 		}
 		entries = append(entries, e)
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read history file: %w", err)
+}
+
+// Retain compacts valid records under the same lock used by Append.
+func Retain(n int) error {
+	if n < 1 {
+		return fmt.Errorf("retain must be positive")
 	}
-	if entries == nil {
-		entries = []Entry{}
+	path := HistoryPath()
+	fileMu.Lock()
+	defer fileMu.Unlock()
+	unlock, err := filelock.Acquire(context.Background(), path)
+	if err != nil {
+		return err
 	}
-	return entries, nil
+	defer unlock()
+	entries, err := load(path)
+	if err != nil {
+		return err
+	}
+	if len(entries) <= n {
+		return nil
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	for _, e := range entries[len(entries)-n:] {
+		if err := enc.Encode(e); err != nil {
+			return err
+		}
+	}
+	return config.WriteAtomic(path, buf.Bytes(), 0600)
 }
 
 // Clear deletes the history file if it exists.
@@ -171,6 +240,11 @@ func Clear() error {
 
 	fileMu.Lock()
 	defer fileMu.Unlock()
+	unlock, lockErr := filelock.Acquire(context.Background(), path)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
 
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("clear history file: %w", err)
@@ -194,9 +268,6 @@ func FindLatestForPackage(manager, id string) (*Item, *Entry, error) {
 		return nil, nil, err
 	}
 
-	var fallbackItem *Item
-	var fallbackEntry *Entry
-
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
 		if strings.EqualFold(entry.Mode, "rollback") {
@@ -219,21 +290,12 @@ func FindLatestForPackage(manager, id string) (*Item, *Entry, error) {
 				if matched {
 					itemCopy := item
 					entryCopy := entry
-					if strings.TrimSpace(item.FromVersion) != "" {
-						return &itemCopy, &entryCopy, nil
-					}
-					if fallbackItem == nil {
-						fallbackItem = &itemCopy
-						fallbackEntry = &entryCopy
-					}
+					return &itemCopy, &entryCopy, nil
 				}
 			}
 		}
 	}
 
-	if fallbackItem != nil {
-		return fallbackItem, fallbackEntry, nil
-	}
 	return nil, nil, nil
 }
 

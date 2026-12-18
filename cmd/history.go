@@ -32,6 +32,7 @@ type historyClearJSONOutput struct {
 }
 
 func newHistoryCmd() *cobra.Command {
+	var retain int
 	opts := historyOptions{
 		limit: 20,
 	}
@@ -48,6 +49,15 @@ func newHistoryCmd() *cobra.Command {
 				return fmt.Errorf("invalid limit %d: must be >= 0", opts.limit)
 			}
 
+			if cmd.Flags().Changed("retain") {
+				if opts.clear || opts.manager != "" || cmd.Flags().Changed("limit") {
+					return fmt.Errorf("cannot combine --retain with --clear, --manager or --limit")
+				}
+				if err := history.Retain(retain); err != nil {
+					return err
+				}
+				opts.limit = retain
+			}
 			if opts.clear {
 				if opts.manager != "" || cmd.Flags().Changed("limit") {
 					return fmt.Errorf("cannot combine --clear with --manager or --limit")
@@ -98,6 +108,7 @@ func newHistoryCmd() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().IntVar(&retain, "retain", 0, "Permanently keep only the newest N runs")
 	cmd.Flags().IntVarP(&opts.limit, "limit", "n", 20, "Maximum number of history runs to show (0 for all)")
 	cmd.Flags().StringVarP(&opts.manager, "manager", "m", "", "Filter history by package manager")
 	cmd.Flags().BoolVar(&opts.json, "json", false, "Output history as JSON")

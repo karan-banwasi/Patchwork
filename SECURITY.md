@@ -76,3 +76,9 @@ Patchwork incorporates several defense-in-depth measures:
 4. **Automated Supply Chain Scanning**: Every CI workflow run validates Go dependencies against the Go Vulnerability Database using `govulncheck`.
 5. **Output Leak Prevention**: Internal packages strictly route output through designated writers, preventing sensitive data or unformatted stream leaks into stdout/stderr.
 6. **Zero Telemetry**: Patchwork collects no user telemetry, phone-home metrics, or external analytics, and fully respects the `--offline` flag.
+
+## Local trust boundaries
+
+Patchwork launches installed executables located through the user's PATH. Protect PATH entries, configuration, exported inventories, history and the installation directory from untrusted writes. Native package managers may request elevation and execute third-party package scripts. Review profiles and repository settings before installation. A version lock does not sign a package or its source. The [upgrade safety guide](docs/upgrade-safety.md) describes offline limits, optional advisory disclosures and recovery.
+
+The bootstrap installers verify SHA-256 and require GitHub CLI provenance or a Cosign signature tied to the release workflow. Explicitly skipping attestation removes the independent signer check. Self-update stages a bounded download in the executable directory, verifies the staged binary and checks permissions before replacement. Its built-in verifier uses pinned Sigstore trust material when GitHub CLI verification is unavailable.

@@ -30,6 +30,7 @@ func (m *slowHangingNetworkManager) SetOffline(offline bool) {
 	m.offline = offline
 	m.offlineCalls.Add(1)
 }
+
 func (m *slowHangingNetworkManager) Refresh(ctx context.Context) error {
 	m.refreshCalls.Add(1)
 	if !m.offline {
@@ -38,6 +39,7 @@ func (m *slowHangingNetworkManager) Refresh(ctx context.Context) error {
 	}
 	return nil
 }
+
 func (m *slowHangingNetworkManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
 	m.fetchCalls.Add(1)
 	if !m.offline {
@@ -50,6 +52,7 @@ func (m *slowHangingNetworkManager) GetAvailableUpdates(ctx context.Context) ([]
 		{Id: "net.pkg", Name: "NetPkg", Version: "1.0.0", AvailableVersion: "2.0.0", ManagerName: m.name},
 	}, nil
 }
+
 func (m *slowHangingNetworkManager) UpgradePackage(ctx context.Context, id string) error {
 	m.upgradeCalls.Add(1)
 	if m.offline {
@@ -57,6 +60,7 @@ func (m *slowHangingNetworkManager) UpgradePackage(ctx context.Context, id strin
 	}
 	return nil
 }
+
 func (m *slowHangingNetworkManager) ValidateID(id string) error { return nil }
 
 func TestAdversarialOfflineMode(t *testing.T) {
@@ -235,6 +239,8 @@ func TestAdversarialOfflineMode(t *testing.T) {
 	})
 }
 
+func (*mockUpgradeManager) SupportsOfflineUpgrade() bool { return true }
+func (*mockUpgradeManager) SetOffline(bool)              {}
 func TestDefaultManagers_AllImplementOfflineConfigurable(t *testing.T) {
 	for _, mgr := range defaultManagers() {
 		if _, ok := mgr.(pm.OfflineConfigurable); !ok {

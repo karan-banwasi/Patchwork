@@ -109,6 +109,11 @@ func newPinCmd() *cobra.Command {
 		Args:              cobra.MinimumNArgs(1),
 		ValidArgsFunction: completeAvailablePackageIDs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			unlock, err := config.Lock(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("failed to load config: %w", err)
@@ -216,6 +221,11 @@ func newUnpinCmd() *cobra.Command {
 			return out, cobra.ShellCompDirectiveNoFileComp
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			unlock, err := config.Lock(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("failed to load config: %w", err)

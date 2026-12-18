@@ -89,3 +89,10 @@ func (a *AsdfManager) InstallPackage(ctx context.Context, id, version string) er
 	}
 	return nil
 }
+
+func (m *AsdfManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return m.InstallPackage(ctx, id, v)
+}

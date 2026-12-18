@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/filelock"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/version"
 )
@@ -82,11 +84,12 @@ func (p *PinEntry) UnmarshalJSON(data []byte) error {
 
 // Config represents the persistent user configuration for Patchwork.
 type Config struct {
-	PinnedPackages   []string       `json:"pinned_packages,omitempty"`
-	Pins             []PinEntry     `json:"pins,omitempty"`
-	DisabledManagers []string       `json:"disabled_managers,omitempty"`
-	Defaults         DefaultsConfig `json:"defaults,omitempty"`
-	AcceptAgreements *bool          `json:"accept_agreements,omitempty"`
+	Managers         map[string]pm.ManagerSettings `json:"managers,omitempty"`
+	PinnedPackages   []string                      `json:"pinned_packages,omitempty"`
+	Pins             []PinEntry                    `json:"pins,omitempty"`
+	DisabledManagers []string                      `json:"disabled_managers,omitempty"`
+	Defaults         DefaultsConfig                `json:"defaults,omitempty"`
+	AcceptAgreements *bool                         `json:"accept_agreements,omitempty"`
 }
 
 // ShouldAcceptAgreements returns whether package manager agreements should be automatically accepted.
@@ -165,17 +168,22 @@ func (c *Config) hasRichPins() bool {
 // UnmarshalJSON deserializes configuration supporting legacy string arrays, object lists, or map format.
 func (c *Config) UnmarshalJSON(data []byte) error {
 	type rawCfg struct {
-		PinnedPackages   json.RawMessage `json:"pinned_packages"`
-		Pins             json.RawMessage `json:"pins"`
-		DisabledManagers []string        `json:"disabled_managers"`
-		Defaults         DefaultsConfig  `json:"defaults"`
-		AcceptAgreements *bool           `json:"accept_agreements"`
+		Managers         map[string]pm.ManagerSettings `json:"managers,omitempty"`
+		PinnedPackages   json.RawMessage               `json:"pinned_packages"`
+		Pins             json.RawMessage               `json:"pins"`
+		DisabledManagers []string                      `json:"disabled_managers"`
+		Defaults         DefaultsConfig                `json:"defaults"`
+		AcceptAgreements *bool                         `json:"accept_agreements"`
 	}
 	var raw rawCfg
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 
+	if err := pm.ValidateSettings(raw.Managers); err != nil {
+		return err
+	}
+	c.Managers = raw.Managers
 	c.DisabledManagers = raw.DisabledManagers
 	c.Defaults = raw.Defaults
 	c.AcceptAgreements = raw.AcceptAgreements
@@ -290,7 +298,16 @@ func ConfigPath() (string, error) {
 	return filepath.Join(dir, "Patchwork", "config.json"), nil
 }
 
-// Load reads the configuration from disk, returning an empty Config if it does not exist.
+// Lock serializes a configuration transaction across CLI processes.
+func Lock(ctx context.Context) (func(), error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return nil, err
+	}
+	return filelock.Acquire(ctx, path)
+}
+
+// Load reads the configuration or returns an empty Config if absent.
 func Load() (*Config, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -327,6 +344,9 @@ func (c *Config) Save() error {
 
 // WriteAtomic writes data to path atomically via a temporary file in the same directory.
 func WriteAtomic(path string, data []byte, perm os.FileMode) error {
+	if path == "" {
+		return errors.New("private storage path unavailable")
+	}
 	dir := filepath.Dir(path)
 	if dir != "" && dir != "." {
 		dirPerm := os.FileMode(0755)
@@ -361,7 +381,9 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 	closed = true
 
-	_ = os.Chmod(tmpName, perm) // Non-fatal on Windows
+	if err := os.Chmod(tmpName, perm); err != nil {
+		return err
+	}
 	err = os.Rename(tmpName, path)
 	if err != nil && runtime.GOOS == "windows" {
 		// Retry briefly in case antivirus or Windows Search holds a transient lock on the target file.
@@ -379,14 +401,15 @@ func (c *Config) SaveTo(path string) error {
 	c.syncPackagesFromPins()
 
 	type configJSON struct {
-		PinnedPackages   []string        `json:"pinned_packages,omitempty"`
-		Pins             []PinEntry      `json:"pins,omitempty"`
-		DisabledManagers []string        `json:"disabled_managers,omitempty"`
-		Defaults         *DefaultsConfig `json:"defaults,omitempty"`
-		AcceptAgreements *bool           `json:"accept_agreements,omitempty"`
+		Managers         map[string]pm.ManagerSettings `json:"managers,omitempty"`
+		PinnedPackages   []string                      `json:"pinned_packages,omitempty"`
+		Pins             []PinEntry                    `json:"pins,omitempty"`
+		DisabledManagers []string                      `json:"disabled_managers,omitempty"`
+		Defaults         *DefaultsConfig               `json:"defaults,omitempty"`
+		AcceptAgreements *bool                         `json:"accept_agreements,omitempty"`
 	}
 
-	out := configJSON{
+	out := configJSON{Managers: c.Managers,
 		PinnedPackages:   c.PinnedPackages,
 		DisabledManagers: c.DisabledManagers,
 		AcceptAgreements: c.AcceptAgreements,
@@ -568,7 +591,7 @@ func (c *Config) MatchPin(manager, id, _ string, targetVersion string) (*PinEntr
 	mgrNorm := strings.ToLower(strings.TrimSpace(manager))
 	idNorm := strings.TrimSpace(id)
 
-	var firstExpired *PinEntry
+	var firstExpired, allowed *PinEntry
 
 	for i := range c.Pins {
 		pin := &c.Pins[i]
@@ -606,12 +629,16 @@ func (c *Config) MatchPin(manager, id, _ string, targetVersion string) (*PinEntr
 					return pin, true
 				}
 				if satisfies {
-					return pin, false
+					allowed = pin
+					continue
 				}
 				return pin, true
 			}
 			return pin, true
 		}
+	}
+	if allowed != nil {
+		return allowed, false
 	}
 	return firstExpired, false
 }
@@ -947,7 +974,7 @@ func CachePath() string {
 	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
 		return filepath.Join(dir, "Patchwork", "updates-cache.json")
 	}
-	return filepath.Join(os.TempDir(), "patchwork-updates-cache.json")
+	return ""
 }
 
 // SaveUpdateCache writes the latest update check results to the cache file with 0700/0600 permissions atomically.

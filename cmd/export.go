@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/application"
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/profile"
@@ -26,6 +27,7 @@ type exportOptions struct {
 }
 
 func newExportCmd() *cobra.Command {
+	var lock bool
 	opts := exportOptions{
 		includePins: true,
 	}
@@ -36,6 +38,13 @@ func newExportCmd() *cobra.Command {
 		Long:  `Export installed packages across active package managers and configured pins into a portable Patchfile DSL or JSON profile.`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if lock {
+				opts.includeVersions = true
+				opts.json = true
+				if opts.output == "" {
+					opts.output = "Patchfile.lock"
+				}
+			}
 			ctx := cmd.Context()
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
@@ -113,6 +122,11 @@ func newExportCmd() *cobra.Command {
 					ver := ""
 					if opts.includeVersions {
 						ver = pkg.Version
+						if lock {
+							if err := pm.ValidateVersion(ver); err != nil || application.UnknownVersion(ver) {
+								return fmt.Errorf("cannot lock %s:%s without a usable version", mgrName, pkg.ID)
+							}
+						}
 					}
 					collected = append(collected, profile.ProfilePackage{
 						Manager: strings.ToLower(mgrName),
@@ -123,7 +137,7 @@ func newExportCmd() *cobra.Command {
 				}
 			}
 
-			if len(targets) > 0 && len(mgrErrs) == len(targets) {
+			if len(mgrErrs) > 0 && (lock || len(mgrErrs) == len(targets)) {
 				return fmt.Errorf("failed to export installed packages: %w", errors.Join(mgrErrs...))
 			}
 			for _, w := range mgrErrs {
@@ -153,13 +167,23 @@ func newExportCmd() *cobra.Command {
 				}
 			}
 
-			prof := profile.Profile{
+			prof := profile.Profile{Locked: lock,
 				SchemaVersion: profile.SchemaVersion,
 				CreatedAt:     time.Now().UTC(),
 				Packages:      collected,
 				Pins:          pins,
 			}
 
+			if lock {
+				seen := map[string]bool{}
+				for _, p := range collected {
+					key := p.Manager + ":" + strings.ToLower(p.ID)
+					if seen[key] {
+						return fmt.Errorf("multiple installed versions for %s; cannot create unambiguous lock", key)
+					}
+					seen[key] = true
+				}
+			}
 			var data []byte
 			if opts.json {
 				var err error
@@ -172,7 +196,7 @@ func newExportCmd() *cobra.Command {
 			}
 
 			if opts.output != "" {
-				if err := profile.WriteAtomic(opts.output, data, 0644); err != nil {
+				if err := profile.WriteAtomic(opts.output, data, 0600); err != nil {
 					return fmt.Errorf("failed to write profile to %q: %w", opts.output, err)
 				}
 				if !opts.json {
@@ -186,6 +210,7 @@ func newExportCmd() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().BoolVar(&lock, "lock", false, "Write a version-locked JSON profile (default Patchfile.lock)")
 	cmd.Flags().StringVarP(&opts.output, "output", "o", "", "Write exported profile to a file instead of stdout")
 	cmd.Flags().StringVarP(&opts.manager, "manager", "m", "", "Export packages from a specific package manager")
 	cmd.Flags().BoolVar(&opts.includeVersions, "include-versions", false, "Include installed package versions in the exported profile")

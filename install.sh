@@ -119,7 +119,20 @@ verify_attestation() {
             log_error "Attestation verification required (--require-attestation), but GitHub CLI ('gh') is not installed or available on PATH."
             return 1
         fi
-        log_info "GitHub CLI ('gh') not found; skipping provenance attestation verification."
+        if ! command -v cosign >/dev/null 2>&1 || [ -z "${BIN_URL:-}" ]; then
+            log_error "Install gh or cosign to verify the release. --skip-attestation explicitly disables provenance verification."
+            return 1
+        fi
+        bundle="$file_path.sigstore.json"
+        if command -v curl >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -fsSL "$BIN_URL.sigstore.json" -o "$bundle" || return 1
+        else
+            wget --https-only -qO "$bundle" "$BIN_URL.sigstore.json" || return 1
+        fi
+        repo_re=$(printf '%s' "$repo_name" | sed 's/\./[.]/g')
+        cosign verify-blob --bundle "$bundle" \
+            --certificate-identity-regexp "^https://github[.]com/$repo_re/[.]github/workflows/release[.]yml@(refs/heads/main|refs/tags/v.*)$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file_path" || return 1
         return 0
     fi
 

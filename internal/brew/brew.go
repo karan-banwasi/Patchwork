@@ -57,6 +57,7 @@ func (b *BrewManager) Aliases() []string {
 	return []string{"homebrew"}
 }
 
+func (*BrewManager) RequiresNetwork() bool { return true }
 func (b *BrewManager) SetOffline(offline bool) {
 	b.offline = offline
 }

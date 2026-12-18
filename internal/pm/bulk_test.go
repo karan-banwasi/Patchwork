@@ -93,3 +93,12 @@ func TestRunDetailedBulk(t *testing.T) {
 		}
 	})
 }
+
+func TestPartialBulkReconciliation(t *testing.T) {
+	ctx := WithBulkInventory(t.Context(), func(context.Context) (map[string]string, error) { return map[string]string{"a": "2", "b": "1"}, nil }, map[string]PackageUpdate{"a": {Version: "1", AvailableVersion: "2"}, "b": {Version: "1", AvailableVersion: "2"}})
+	var retried []string
+	res, err := RunDetailedBulk(ctx, []string{"a", "b"}, ValidateGenericID, func(context.Context, []string) error { return errors.New("partial") }, func(_ context.Context, id string) error { retried = append(retried, id); return nil })
+	if err != nil || len(retried) != 1 || retried[0] != "b" || !res[0].Succeeded || !res[1].Succeeded {
+		t.Fatal(res, err, retried)
+	}
+}

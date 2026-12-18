@@ -312,6 +312,10 @@ func TestScheduleCmd_RunUpdatesCacheStateAndNotifies(t *testing.T) {
 		t.Errorf("expected non-quiet summary output, got %q", stdout.String())
 	}
 
+	if err := cmd.Execute(); err != nil || notifyCalls != 0 {
+		t.Fatalf("unchanged updates notified again: %v %d", err, notifyCalls)
+	}
+	mockMgr.updates[0].AvailableVersion = "1.2.0"
 	// Notification failure should warn without failing run
 	scheduleNotifyFn = func(ctx context.Context, runner pm.Runner, goos, title, message string) error {
 		return errors.New("dbus unavailable")

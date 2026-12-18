@@ -45,6 +45,12 @@ pw completion [powershell|bash|zsh|fish]
   -h, --help   help for completion
 ```
 
+### Options inherited from parent commands
+
+```
+      --diagnostics   Log command timing and exit code as JSON to stderr, omitting arguments and output
+```
+
 ### SEE ALSO
 
 * [pw](pw.md)	 - Patchwork is a CLI tool to manage package updates

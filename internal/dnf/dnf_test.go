@@ -243,3 +243,31 @@ func TestDnfManager_OfflineMode(t *testing.T) {
 		t.Errorf("expected --cacheonly in offline upgrade, got: %v", ran)
 	}
 }
+
+func TestNativeSecurityAndExactOffline(t *testing.T) {
+	m := NewDnfManager()
+	m.exePath = "dnf"
+	m.SetOffline(true)
+	m.runner = &mockRunner{runFunc: func(_ context.Context, _ string, args []string, _ io.Reader, stdout, _ io.Writer) error {
+		text := strings.Join(args, " ")
+		if !strings.Contains(text, "--cacheonly") {
+			t.Fatal(text)
+		}
+		if strings.Contains(text, "check-update") {
+			if !strings.Contains(text, "--security") {
+				t.Fatal(text)
+			}
+			io.WriteString(stdout, "demo.x86_64 1.1-1 updates\n")
+		} else if !strings.Contains(text, "demo-1.1-1") {
+			t.Fatal(text)
+		}
+		return nil
+	}}
+	updates, err := m.SecurityUpdates(t.Context())
+	if err != nil || len(updates) != 1 {
+		t.Fatal(updates, err)
+	}
+	if err := m.UpgradeTo(t.Context(), "demo", "1.1-1"); err != nil {
+		t.Fatal(err)
+	}
+}

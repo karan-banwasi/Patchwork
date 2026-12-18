@@ -17,6 +17,7 @@ const DefaultFetchTimeout = 2 * time.Minute
 
 // Registry manages the set of supported package managers.
 type Registry struct {
+	Settings         map[string]ManagerSettings
 	managers         []Manager
 	disabledManagers map[string]bool
 	FetchTimeout     time.Duration
@@ -190,11 +191,17 @@ func (r *Registry) ActiveManagers(ctx context.Context) []Manager {
 
 // ManagerTimeout resolves the effective timeout for a manager:
 // 1. If r != nil and r.FetchTimeout > 0, returns r.FetchTimeout (explicit user/CLI override)
-// 2. If mgr implements TimeoutProvider and returns > 0, returns tp.FetchTimeout()
-// 3. Otherwise returns DefaultFetchTimeout (2m)
+// 2. Use a configured manager timeout if present.
+// 3. If mgr implements TimeoutProvider and returns > 0, returns tp.FetchTimeout()
+// 4. Otherwise returns DefaultFetchTimeout (2m)
 func (r *Registry) ManagerTimeout(mgr Manager) time.Duration {
 	if r != nil && r.FetchTimeout > 0 {
 		return r.FetchTimeout
+	}
+	if r != nil {
+		if d, err := time.ParseDuration(r.Settings[mgr.Name()].Timeout); err == nil && d > 0 {
+			return d
+		}
 	}
 	if tp, ok := mgr.(TimeoutProvider); ok {
 		if d := tp.FetchTimeout(); d > 0 {
@@ -269,7 +276,7 @@ func (r *Registry) FetchUpdates(ctx context.Context, filter ...string) ([]Packag
 			timeout := r.ManagerTimeout(mgr)
 
 			var refreshWarning error
-			if !r.SkipRefresh {
+			if !r.SkipRefresh && !r.Settings[mgr.Name()].NoRefresh {
 				if refresher, ok := mgr.(Refresher); ok {
 					refCtx, refCancel := context.WithTimeout(ctx, timeout)
 					refErr := refresher.Refresh(refCtx)
@@ -299,18 +306,7 @@ func (r *Registry) FetchUpdates(ctx context.Context, filter ...string) ([]Packag
 			cctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 
-			var (
-				updates       []PackageUpdate
-				fetchWarnings []error
-				fetchErr      error
-			)
-
-			if wf, ok := mgr.(WarningFetcher); ok {
-				updates, fetchWarnings, fetchErr = wf.GetAvailableUpdatesWithWarnings(cctx)
-			} else {
-				updates, fetchErr = mgr.GetAvailableUpdates(cctx)
-			}
-
+			updates, fetchWarnings, fetchErr := r.discover(cctx, mgr)
 			if fetchErr != nil {
 				if errors.Is(cctx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 					fetchErr = fmt.Errorf("timed out after %s", timeout)

@@ -119,7 +119,7 @@ printf "\n--- Testing verify_attestation ---\n"
 assert_success "verify_attestation succeeds when skip_attest=1" \
     verify_attestation "$DUMMY_FILE" "karan-banwasi/Patchwork" 1 0 0
 
-assert_success "verify_attestation succeeds when gh missing and require_attest=0" \
+assert_failure "verify_attestation fails without a verifier" \
     verify_attestation "$DUMMY_FILE" "karan-banwasi/Patchwork" 0 0 0
 
 assert_failure "verify_attestation fails when gh missing and require_attest=1" \

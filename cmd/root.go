@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
@@ -27,6 +28,9 @@ func getDefaultRegistryAndConfig() (*pm.Registry, *config.Config, error) {
 		return registryOverride, cfg, err
 	}
 	reg := pm.NewRegistry(defaultManagers()...)
+	if cfg != nil {
+		reg.Settings = cfg.Managers
+	}
 	if cfg != nil && len(cfg.DisabledManagers) > 0 {
 		reg.SetDisabled(cfg.DisabledManagers)
 	}
@@ -102,10 +106,16 @@ func NewRootCmd() *cobra.Command {
 		},
 	}
 
+	var diagnostics bool
+	cmd.PersistentFlags().BoolVar(&diagnostics, "diagnostics", false, "Log command timing and exit code as JSON to stderr, omitting arguments and output")
 	cmd.CompletionOptions.DisableDefaultCmd = true
 
 	cmd.AddCommand(
 		newCheckCmd(),
+		newDiffCmd(),
+		newAuditCmd(),
+		newPlanCmd(),
+		newApplyCmd(),
 		newUpgradeCmd(),
 		newCleanupCmd(),
 		newDoctorCmd(),
@@ -129,7 +139,12 @@ func NewRootCmd() *cobra.Command {
 		if c.RunE != nil {
 			orig := c.RunE
 			c.RunE = func(target *cobra.Command, args []string) error {
+				started := time.Now()
 				err := orig(target, args)
+				if diagnostics {
+					logger := slog.New(slog.NewJSONHandler(target.ErrOrStderr(), nil))
+					logger.Info("command completed", "command", target.CommandPath(), "elapsed_ms", time.Since(started).Milliseconds(), "exit_code", exitcodes.Determine(target.Context(), err))
+				}
 				if err != nil && noticeHandle != nil && noticeHandle.cancel != nil {
 					noticeHandle.cancel()
 				}

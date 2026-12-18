@@ -38,7 +38,11 @@ All local files remain on your device until you modify, overwrite, or delete the
 
 ## 3. Network Destinations and Purposes
 
-Unless running in offline mode (`--offline` or `PATCHWORK_OFFLINE=1`), Patchwork makes outbound HTTPS requests only for package update discovery, Patchwork self-update verification, and invoking your installed package managers:
+Patchwork uses the following services. The `--offline` flag restricts supported operations to local data or cache-only manager commands. Third-party package scripts run under the operating system's network permissions.
+
+**Optional advisory and age checks.** `pw audit`, `--security`, `--security-only` and `--allow-new-security-fixes` disclose supported package names, ecosystems and versions to `api.osv.dev`. This may include private package names. `--minimum-age` queries public npm, PyPI and crates.io registry metadata. Use a manager filter to limit the scope. Scheduled checks do not enable these options automatically.
+
+Saved plans and locked profiles contain package inventories. Schedule state includes a hash of the last notified update list. Patchwork retains adjacent lock files for coordination. See [Upgrade safety and recovery](docs/upgrade-safety.md) for details.
 
 1. **GitHub (`api.github.com`, `github.com`):**
    - Used by `pw self-update` (and `pw self-update --check`) to query Patchwork release metadata, download release binaries and `SHA256SUMS`, and verify Sigstore/SLSA build provenance attestations.

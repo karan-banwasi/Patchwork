@@ -203,3 +203,9 @@ Network communication (self-update checks, release downloads, and HTTP-backed pa
 ## 11. Adding New Package Managers
 
 For step-by-step instructions on implementing a new package manager driver, see [Developer Guide: Adding a Package Manager](docs/adding-a-package-manager.md).
+
+## Reviewed changes and verification
+
+`internal/application` resolves rollback targets, merges profile pins, records runs, and creates and revalidates saved plans. `internal/upgrade` resolves explicit IDs, enforces capabilities, orders managers and verifies installed versions. Its executor prefers `pm.VersionedUpgrader` when an exact candidate is available. A failed batch can only retry packages whose installed version still matches the pre-upgrade inventory. `pm.Describe` exposes driver capabilities to diagnostics.
+
+`internal/advisory` handles opt-in OSV batches and publication dates. `internal/selfupdate` owns binary staging, embedded trust material and provenance verification. `internal/filelock` protects transactions across processes. `internal/disk` queries available staging space. For command examples and coverage limits see [Upgrade safety and recovery](docs/upgrade-safety.md).

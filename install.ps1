@@ -85,7 +85,16 @@ function Test-AttestationProvenance {
         if ($RequireAttestation) {
             throw "Attestation verification required (-RequireAttestation), but GitHub CLI ('gh') is not installed or available on PATH."
         }
-        Write-Verbose "GitHub CLI ('gh') not found; skipping attestation check."
+        if (-not (Get-Command cosign -ErrorAction SilentlyContinue) -or -not $exeAsset.browser_download_url) {
+            throw "Install gh or cosign to verify the release. -SkipAttestation explicitly disables verification."
+        }
+        $bundle = "$BinaryPath.sigstore.json"
+        try {
+            Invoke-WebRequest -Uri "$($exeAsset.browser_download_url).sigstore.json" -OutFile $bundle -UseBasicParsing
+            $identity = '^https://github[.]com/' + [regex]::Escape($Repo) + '/[.]github/workflows/release[.]yml@(refs/heads/main|refs/tags/v.*)$'
+            & cosign verify-blob --bundle $bundle --certificate-identity-regexp $identity --certificate-oidc-issuer https://token.actions.githubusercontent.com $BinaryPath
+            if ($LASTEXITCODE -ne 0) { throw "Release signature verification failed." }
+        } finally { Remove-Item -LiteralPath $bundle -Force -ErrorAction SilentlyContinue }
         return $true
     }
 

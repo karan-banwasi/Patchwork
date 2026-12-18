@@ -572,15 +572,10 @@ func TestMediumScheduleFixes(t *testing.T) {
 		t.Errorf("expected escaped %% and $ in systemd ExecStart, got:\n%s", svc)
 	}
 
-	// Non-divisible cron durations snap to uniform divisors
-	if got := cronScheduleFromDuration(45 * time.Minute); got != "0 * * * *" {
-		t.Errorf("45m cron = %q, want %q", got, "0 * * * *")
-	}
-	if got := cronScheduleFromDuration(90 * time.Minute); got != "0 */2 * * *" {
-		t.Errorf("90m cron = %q, want %q", got, "0 */2 * * *")
-	}
-	if got := cronScheduleFromDuration(5 * time.Hour); got != "0 */6 * * *" {
-		t.Errorf("5h cron = %q, want %q", got, "0 */6 * * *")
+	for _, duration := range []time.Duration{45 * time.Minute, 90 * time.Minute, 5 * time.Hour} {
+		if cronScheduleFromDuration(duration) != "" {
+			t.Fatalf("inexact cron duration accepted: %s", duration)
+		}
 	}
 
 	// isRegisteredWindows propagates unexpected stderr errors
@@ -593,5 +588,23 @@ func TestMediumScheduleFixes(t *testing.T) {
 	sched := &Scheduler{Runner: errRunner, GOOS: "windows", BinaryPath: `C:\pw.exe`}
 	if _, err := sched.IsRegistered(ctx); err == nil {
 		t.Errorf("expected IsRegistered to propagate Access is denied error")
+	}
+}
+
+func TestCronRejectsInexactIntervalsAndDisableFailure(t *testing.T) {
+	for _, d := range []time.Duration{125 * time.Hour, 45 * time.Minute, 90 * time.Minute} {
+		if _, err := GenerateCrontabEntry("pw", d, false); err == nil {
+			t.Fatal(d)
+		}
+	}
+	s := Scheduler{HomeDir: t.TempDir(), GOOS: "linux", Runner: &mockRunner{fn: func(_ context.Context, n string, a []string, _ string, o, e io.Writer) error {
+		if n == "crontab" && a[0] == "-l" {
+			io.WriteString(o, "0 * * * * pw schedule run # patchwork-check\n")
+			return nil
+		}
+		return errors.New("unavailable")
+	}}}
+	if s.Disable(context.Background()) == nil {
+		t.Fatal("ignored failed crontab write")
 	}
 }

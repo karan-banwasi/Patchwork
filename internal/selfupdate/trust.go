@@ -1,4 +1,4 @@
-package cmd
+package selfupdate
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -35,9 +36,6 @@ var (
 	defaultTrustOnce sync.Once
 	defaultTrustRoot *attestationTrustRoot
 	defaultTrustErr  error
-
-	// attestationTrustRootOverride is used by unit tests to inject an isolated PKI trust root.
-	attestationTrustRootOverride *attestationTrustRoot
 )
 
 type rekorKeyEntry struct {
@@ -105,9 +103,6 @@ type bundleTlogEntry struct {
 }
 
 func activeAttestationTrustRoot() (*attestationTrustRoot, error) {
-	if attestationTrustRootOverride != nil {
-		return attestationTrustRootOverride, nil
-	}
 	defaultTrustOnce.Do(func() {
 		defaultTrustRoot, defaultTrustErr = loadSigstoreTrustRoot(embeddedSigstoreTrustedRoot)
 	})
@@ -599,3 +594,224 @@ func verifyFulcioExtensions(cert *x509.Certificate, repo string) error {
 	}
 	return nil
 }
+
+type sigstoreBundle struct {
+	MediaType            string                 `json:"mediaType"`
+	VerificationMaterial *bundleVerificationMat `json:"verificationMaterial"`
+	DSSEEnvelope         *dsseEnvelope          `json:"dsseEnvelope"`
+}
+
+type bundleVerificationMat struct {
+	Certificate          *bundleCert       `json:"certificate"`
+	X509CertificateChain *bundleCertChain  `json:"x509CertificateChain"`
+	TlogEntries          []bundleTlogEntry `json:"tlogEntries"`
+}
+
+type bundleCert struct {
+	RawBytes string `json:"rawBytes"`
+}
+
+type bundleCertChain struct {
+	Certificates []bundleCert `json:"certificates"`
+}
+
+type dsseEnvelope struct {
+	Payload     string          `json:"payload"`
+	PayloadType string          `json:"payloadType"`
+	Signatures  []dsseSignature `json:"signatures"`
+}
+
+type dsseSignature struct {
+	KeyID string `json:"keyid"`
+	Sig   string `json:"sig"`
+}
+
+type inTotoStatement struct {
+	Type          string          `json:"_type"`
+	Subject       []inTotoSubject `json:"subject"`
+	PredicateType string          `json:"predicateType"`
+}
+
+type inTotoSubject struct {
+	Name   string            `json:"name"`
+	Digest map[string]string `json:"digest"`
+}
+
+// VerifyBundle checks a release against the embedded production trust roots.
+func VerifyBundle(raw []byte, repo, workflow, digest string) error {
+	trust, err := activeAttestationTrustRoot()
+	if err != nil {
+		return err
+	}
+	return trust.VerifyBundle(raw, repo, workflow, digest)
+}
+
+// NewVerifier loads a pinned Sigstore trust document for offline verification.
+func NewVerifier(raw []byte) (func([]byte, string, string, string) error, error) {
+	trust, err := loadSigstoreTrustRoot(raw)
+	if err != nil {
+		return nil, err
+	}
+	return trust.VerifyBundle, nil
+}
+
+func (trust *attestationTrustRoot) VerifyBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA string) error {
+	var bundle sigstoreBundle
+	if err := json.Unmarshal(bundleRaw, &bundle); err != nil {
+		return fmt.Errorf("failed to parse sigstore bundle: %w", err)
+	}
+
+	var certBytes []byte
+	var extraCerts []*x509.Certificate
+	if bundle.VerificationMaterial != nil {
+		if bundle.VerificationMaterial.Certificate != nil && bundle.VerificationMaterial.Certificate.RawBytes != "" {
+			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.Certificate.RawBytes)
+			if err == nil {
+				certBytes = b
+			}
+		} else if bundle.VerificationMaterial.X509CertificateChain != nil && len(bundle.VerificationMaterial.X509CertificateChain.Certificates) > 0 {
+			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.X509CertificateChain.Certificates[0].RawBytes)
+			if err == nil {
+				certBytes = b
+			}
+			for _, extra := range bundle.VerificationMaterial.X509CertificateChain.Certificates[1:] {
+				if eb, err := base64.StdEncoding.DecodeString(extra.RawBytes); err == nil {
+					if ec, err := x509.ParseCertificate(eb); err == nil {
+						extraCerts = append(extraCerts, ec)
+					}
+				}
+			}
+		}
+	}
+	if len(certBytes) == 0 {
+		return errors.New("missing certificate in attestation verification material")
+	}
+
+	cert, err := x509.ParseCertificate(certBytes)
+	if err != nil {
+		return fmt.Errorf("failed to parse certificate: %w", err)
+	}
+
+	// Verify signer workflow identity strictly in certificate Subject Alternative Name (SAN) URIs.
+	// In Sigstore Fulcio certificates for GitHub Actions provenance, the SAN URI format is:
+	// https://github.com/<owner>/<repo>/<workflow_path>@<ref>
+	// We strictly anchor the scheme, host, and workflow path before any '@' ref delimiter.
+	cleanedPinnedWorkflow := strings.Trim(pinnedWorkflow, "/")
+	expectedURI := "https://github.com/" + cleanedPinnedWorkflow
+	expectedPath := "/" + cleanedPinnedWorkflow
+
+	workflowMatched := false
+	for _, u := range cert.URIs {
+		if u == nil {
+			continue
+		}
+		if u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
+			continue
+		}
+		if u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" {
+			continue
+		}
+
+		raw := u.String()
+		if idx := strings.Index(raw, "@"); idx != -1 {
+			if idx == len(raw)-1 {
+				continue
+			}
+			raw = raw[:idx]
+		}
+
+		path := u.Path
+		if idx := strings.Index(path, "@"); idx != -1 {
+			path = path[:idx]
+		}
+
+		if raw == expectedURI && path == expectedPath {
+			workflowMatched = true
+			break
+		}
+	}
+	if !workflowMatched {
+		return fmt.Errorf("signing certificate does not match expected signer workflow %q", pinnedWorkflow)
+	}
+
+	pubKey, ok := cert.PublicKey.(*ecdsa.PublicKey)
+	if !ok {
+		return fmt.Errorf("unsupported public key type in certificate: %T", cert.PublicKey)
+	}
+
+	if bundle.DSSEEnvelope == nil || len(bundle.DSSEEnvelope.Signatures) == 0 {
+		return errors.New("missing DSSE envelope or signatures in bundle")
+	}
+	if bundle.DSSEEnvelope.PayloadType != "application/vnd.in-toto+json" {
+		return fmt.Errorf("unexpected DSSE payloadType %q", bundle.DSSEEnvelope.PayloadType)
+	}
+
+	payloadBytes, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Payload)
+	if err != nil {
+		return fmt.Errorf("failed to decode DSSE payload: %w", err)
+	}
+	sigBytes, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Signatures[0].Sig)
+	if err != nil {
+		return fmt.Errorf("failed to decode DSSE signature: %w", err)
+	}
+
+	pae := []byte(fmt.Sprintf("DSSEv1 %d %s %d ", len(bundle.DSSEEnvelope.PayloadType), bundle.DSSEEnvelope.PayloadType, len(payloadBytes)))
+	pae = append(pae, payloadBytes...)
+	paeHash := sha256.Sum256(pae)
+
+	verifiedSig := ecdsa.VerifyASN1(pubKey, paeHash[:], sigBytes)
+	if !verifiedSig && len(sigBytes) == 64 {
+		r := new(big.Int).SetBytes(sigBytes[:32])
+		s := new(big.Int).SetBytes(sigBytes[32:])
+		verifiedSig = ecdsa.Verify(pubKey, paeHash[:], r, s)
+	}
+	if !verifiedSig {
+		return errors.New("cryptographic signature verification failed")
+	}
+
+	integratedAt, err := verifyTlogEntries(bundle.VerificationMaterial.TlogEntries, trust, certBytes, payloadBytes, sigBytes)
+	if err != nil {
+		return err
+	}
+
+	intermediates := trust.buildIntermediatesPool(extraCerts)
+	if _, err := cert.Verify(x509.VerifyOptions{
+		Roots:         trust.fulcioRoots,
+		Intermediates: intermediates,
+		CurrentTime:   integratedAt,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}); err != nil {
+		return fmt.Errorf("signing certificate chain verification failed: %w", err)
+	}
+
+	if err := verifyFulcioExtensions(cert, repo); err != nil {
+		return err
+	}
+
+	var stmt inTotoStatement
+	if err := json.Unmarshal(payloadBytes, &stmt); err != nil {
+		return fmt.Errorf("failed to parse in-toto statement: %w", err)
+	}
+	if stmt.Type != "https://in-toto.io/Statement/v1" && stmt.Type != "https://in-toto.io/Statement/v0.1" {
+		return fmt.Errorf("unexpected in-toto statement type %q", stmt.Type)
+	}
+	if stmt.PredicateType != "https://slsa.dev/provenance/v1" && stmt.PredicateType != "https://slsa.dev/provenance/v0.2" {
+		return fmt.Errorf("unexpected attestation predicateType %q", stmt.PredicateType)
+	}
+
+	digestMatched := false
+	for _, subj := range stmt.Subject {
+		if strings.EqualFold(subj.Digest["sha256"], actualSHA) {
+			digestMatched = true
+			break
+		}
+	}
+	if !digestMatched {
+		return fmt.Errorf("attestation statement subject digests do not match binary sha256 %s", actualSHA)
+	}
+
+	return nil
+}
+
+// verifyAttestationGate verifies build provenance of the downloaded binary.
+// Verification fails closed: any mismatch or missing attestation blocks the update unless skipped explicitly.

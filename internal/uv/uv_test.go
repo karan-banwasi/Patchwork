@@ -106,3 +106,20 @@ func TestUvManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestOfflineUpgradeArguments(t *testing.T) {
+	m := NewUvManager()
+	m.SetOffline(true)
+	m.runner = &mockRunner{runFunc: func(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+		if !strings.Contains(strings.Join(args, " "), "--offline") {
+			t.Errorf("missing --offline: %v", args)
+		}
+		return nil
+	}}
+	if err := m.UpgradePackage(t.Context(), "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpgradeTo(t.Context(), "demo", "1.2.3"); err != nil {
+		t.Fatal(err)
+	}
+}

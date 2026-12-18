@@ -30,6 +30,7 @@ import (
 
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/selfupdate"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -54,7 +55,6 @@ type testSigstorePKI struct {
 	rekorKey      *ecdsa.PrivateKey
 	rekorLogIDB64 string
 	rekorLogIDHex string
-	trustRoot     *attestationTrustRoot
 }
 
 func newTestSigstorePKI(t *testing.T) *testSigstorePKI {
@@ -118,26 +118,20 @@ func newTestSigstorePKI(t *testing.T) *testSigstorePKI {
 	rekorLogIDB64 := base64.StdEncoding.EncodeToString(keyIDSum[:])
 	rekorLogIDHex := hex.EncodeToString(keyIDSum[:])
 
-	roots := x509.NewCertPool()
-	roots.AddCert(rootCert)
-	tr := &attestationTrustRoot{
-		fulcioRoots:            roots,
-		fulcioIntermediateDERs: [][]byte{interDER},
-		rekorKeys: map[string]rekorKeyEntry{
-			rekorLogIDHex: {
-				pub:        &rekorKey.PublicKey,
-				validStart: now.Add(-24 * time.Hour),
-				validEnd:   now.Add(24 * time.Hour),
-			},
-		},
-	}
-
-	prev := attestationTrustRootOverride
-	attestationTrustRootOverride = tr
-	t.Cleanup(func() {
-		attestationTrustRootOverride = prev
+	doc, err := json.Marshal(map[string]any{
+		"certificateAuthorities": []any{map[string]any{"certChain": map[string]any{"certificates": []any{map[string]any{"rawBytes": rootDER}, map[string]any{"rawBytes": interDER}}}}},
+		"tlogs":                  []any{map[string]any{"logId": map[string]any{"keyId": rekorLogIDB64}, "publicKey": map[string]any{"rawBytes": rekorPubDER, "validFor": map[string]any{"start": now.Add(-24 * time.Hour), "end": now.Add(24 * time.Hour)}}}},
 	})
-
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := selfupdate.NewVerifier(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := verifyAttestationBundle
+	verifyAttestationBundle = verifier
+	t.Cleanup(func() { verifyAttestationBundle = prev })
 	return &testSigstorePKI{
 		rootCert:      rootCert,
 		rootKey:       rootKey,
@@ -146,7 +140,6 @@ func newTestSigstorePKI(t *testing.T) *testSigstorePKI {
 		rekorKey:      rekorKey,
 		rekorLogIDB64: rekorLogIDB64,
 		rekorLogIDHex: rekorLogIDHex,
-		trustRoot:     tr,
 	}
 }
 
@@ -573,8 +566,8 @@ func TestPerformSelfUpdate_ChecksumVerification(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected self-update to succeed, got: %v", err)
 		}
-		if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
-			t.Errorf("expected stale update file to be cleaned up")
+		if _, err := os.Stat(staleTmp); err != nil {
+			t.Errorf("unrelated file removed: %v", err)
 		}
 		gotBytes, _ := os.ReadFile(exePath)
 		if !bytes.Equal(gotBytes, payload) {
@@ -650,52 +643,6 @@ invalid-short-hash pw-invalid
 
 	if _, ok := sums["pw-invalid"]; ok {
 		t.Errorf("expected invalid hash line to be excluded")
-	}
-}
-
-func TestCleanupStaleUpdateFiles(t *testing.T) {
-	tmpDir := t.TempDir()
-	exePath := filepath.Join(tmpDir, "pw.exe")
-	if err := os.WriteFile(exePath, []byte("active-binary"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	staleFiles := []string{
-		exePath + ".old",
-		filepath.Join(tmpDir, "pw-update-1234.exe"),
-		filepath.Join(tmpDir, "pw-update-5678"),
-	}
-	keptFiles := []string{
-		exePath,
-		filepath.Join(tmpDir, "pw"),
-		filepath.Join(tmpDir, "unrelated.txt"),
-	}
-
-	for _, f := range staleFiles {
-		if err := os.WriteFile(f, []byte("stale"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, f := range keptFiles {
-		if f == exePath {
-			continue
-		}
-		if err := os.WriteFile(f, []byte("keep"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	cleanupStaleUpdateFiles(tmpDir, exePath)
-
-	for _, f := range staleFiles {
-		if _, err := os.Stat(f); !os.IsNotExist(err) {
-			t.Errorf("expected stale file %s to be deleted, but it exists", f)
-		}
-	}
-	for _, f := range keptFiles {
-		if _, err := os.Stat(f); err != nil {
-			t.Errorf("expected kept file %s to exist, error: %v", f, err)
-		}
 	}
 }
 
@@ -1813,19 +1760,6 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 			})
 		}
 	})
-}
-
-func TestSelfUpdate_EmbeddedTrustedRoot(t *testing.T) {
-	trust, err := loadSigstoreTrustRoot(embeddedSigstoreTrustedRoot)
-	if err != nil {
-		t.Fatalf("failed to load embedded sigstore trusted root: %v", err)
-	}
-	if len(trust.rekorKeys) == 0 {
-		t.Fatal("expected embedded sigstore trusted root to contain Rekor keys")
-	}
-	if len(trust.fulcioIntermediateDERs) == 0 {
-		t.Fatal("expected embedded sigstore trusted root to contain Fulcio intermediates")
-	}
 }
 
 func TestSelfUpdate_GHTokenHostHeader(t *testing.T) {

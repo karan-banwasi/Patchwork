@@ -52,6 +52,7 @@ func (z *ZypperManager) Aliases() []string {
 	return []string{"opensuse", "suse"}
 }
 
+func (*ZypperManager) RequiresNetwork() bool { return true }
 func (z *ZypperManager) SetOffline(offline bool) {
 	z.offline = offline
 }

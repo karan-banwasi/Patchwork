@@ -267,6 +267,17 @@ func parseDotnetToolSearchLatest(output, targetID string) string {
 }
 
 func (d *DotnetManager) UpgradePackage(ctx context.Context, id string) error {
+	return d.upgrade(ctx, id, "")
+}
+
+func (d *DotnetManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return d.upgrade(ctx, id, v)
+}
+
+func (d *DotnetManager) upgrade(ctx context.Context, id, v string) error {
 	if err := d.ValidateID(id); err != nil {
 		return err
 	}
@@ -286,5 +297,9 @@ func (d *DotnetManager) UpgradePackage(ctx context.Context, id string) error {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	return runner.Run(ctx, exe, []string{"tool", "update", "-g", id}, d.stdin, stdout, stderr)
+	args := []string{"tool", "update", "-g", id}
+	if v != "" {
+		args = append(args, "--version", v)
+	}
+	return runner.Run(ctx, exe, args, d.stdin, stdout, stderr)
 }

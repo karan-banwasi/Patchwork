@@ -12,6 +12,12 @@ View, set, and edit configuration settings for Patchwork, including default flag
   -h, --help   help for config
 ```
 
+### Options inherited from parent commands
+
+```
+      --diagnostics   Log command timing and exit code as JSON to stderr, omitting arguments and output
+```
+
 ### SEE ALSO
 
 * [pw](pw.md)	 - Patchwork is a CLI tool to manage package updates

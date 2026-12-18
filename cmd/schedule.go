@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -352,12 +354,21 @@ func newScheduleRunCmd() *cobra.Command {
 			now := time.Now().UTC()
 			st.LastRun = now
 			st.LastCount = len(effective)
+			var keys []string
+			for _, p := range effective {
+				keys = append(keys, p.ManagerName+":"+p.Id+"@"+p.AvailableVersion)
+			}
+			sort.Strings(keys)
+			fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(keys, "\x00"))))
+			if len(keys) == 0 && len(warnings) == 0 {
+				st.LastNotification = ""
+			}
 			st.UpdatedAt = now
 			if saveErr := st.Save(); saveErr != nil {
 				return fmt.Errorf("failed to save schedule state: %w", saveErr)
 			}
 
-			if len(effective) > 0 && shouldNotify {
+			if len(effective) > 0 && shouldNotify && st.LastNotification != fingerprint {
 				title, msg := formatNotificationMessage(effective)
 				runner := scheduleRunnerFactory()
 				goos := scheduleGOOS()
@@ -367,6 +378,11 @@ func newScheduleRunCmd() *cobra.Command {
 						return cmd.Context().Err()
 					}
 					fmt.Fprintf(errOut, "Warning: failed to send desktop notification: %v\n", notifyErr)
+				} else {
+					st.LastNotification = fingerprint
+					if err := st.Save(); err != nil {
+						return err
+					}
 				}
 			}
 

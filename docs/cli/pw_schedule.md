@@ -12,6 +12,12 @@ Configure, inspect, and execute periodic background update checks using your ope
   -h, --help   help for schedule
 ```
 
+### Options inherited from parent commands
+
+```
+      --diagnostics   Log command timing and exit code as JSON to stderr, omitting arguments and output
+```
+
 ### SEE ALSO
 
 * [pw](pw.md)	 - Patchwork is a CLI tool to manage package updates

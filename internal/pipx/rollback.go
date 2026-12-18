@@ -12,6 +12,10 @@ var _ pm.Rollbackable = (*PipxManager)(nil)
 
 // RollbackPackage installs a specific target version of a pipx application.
 func (p *PipxManager) RollbackPackage(ctx context.Context, id, targetVersion string) error {
+	return p.UpgradeTo(ctx, id, targetVersion)
+}
+
+func (p *PipxManager) UpgradeTo(ctx context.Context, id, targetVersion string) error {
 	if err := p.ValidateID(id); err != nil {
 		return err
 	}
@@ -42,7 +46,7 @@ func (p *PipxManager) RollbackPackage(ctx context.Context, id, targetVersion str
 	}
 
 	if err := runner.Run(ctx, exe, []string{"install", id + "==" + targetVersion, "--force"}, p.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("pipx rollback failed for %s==%s: %w", id, targetVersion, err)
+		return fmt.Errorf("pipx install failed for %s==%s: %w", id, targetVersion, err)
 	}
 	return nil
 }

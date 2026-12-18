@@ -7,7 +7,9 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -34,12 +36,13 @@ const (
 
 // State represents the persisted state of Patchwork's scheduled background checks.
 type State struct {
-	Enabled   bool      `json:"enabled"`
-	Interval  string    `json:"interval"`
-	Notify    bool      `json:"notify"`
-	LastRun   time.Time `json:"last_run,omitempty"`
-	LastCount int       `json:"last_count"`
-	UpdatedAt time.Time `json:"updated_at,omitempty"`
+	LastNotification string    `json:"last_notification,omitempty"`
+	Enabled          bool      `json:"enabled"`
+	Interval         string    `json:"interval"`
+	Notify           bool      `json:"notify"`
+	LastRun          time.Time `json:"last_run,omitempty"`
+	LastCount        int       `json:"last_count"`
+	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }
 
 // StatePath returns the path to the schedule state JSON file.
@@ -52,7 +55,7 @@ func StatePath() string {
 	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
 		return filepath.Join(dir, "Patchwork", "schedule.json")
 	}
-	return filepath.Join(os.TempDir(), "patchwork-schedule.json")
+	return ""
 }
 
 // LoadState reads the schedule state from StatePath().
@@ -370,7 +373,15 @@ func (s *Scheduler) disableDarwin(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = s.runner().Run(ctx, "launchctl", []string{"unload", "-w", plistPath}, nil, &bytes.Buffer{}, &bytes.Buffer{})
+	registered, err := s.isRegisteredDarwin(ctx)
+	if err != nil {
+		return err
+	}
+	if registered {
+		if err := s.runner().Run(ctx, "launchctl", []string{"unload", "-w", plistPath}, nil, io.Discard, io.Discard); err != nil {
+			return fmt.Errorf("unload scheduled job: %w", err)
+		}
+	}
 	if err := os.Remove(plistPath); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove plist %s: %w", plistPath, err)
 	}
@@ -378,10 +389,16 @@ func (s *Scheduler) disableDarwin(ctx context.Context) error {
 }
 
 func (s *Scheduler) isRegisteredDarwin(ctx context.Context) (bool, error) {
-	err := s.runner().Run(ctx, "launchctl", []string{"list", launchdLabel}, nil, &bytes.Buffer{}, &bytes.Buffer{})
+	var stderr bytes.Buffer
+	err := s.runner().Run(ctx, "launchctl", []string{"list", launchdLabel}, nil, &bytes.Buffer{}, &stderr)
 	if err != nil {
-		//nolint:nilerr // non-zero exit indicates launchd agent is not registered
-		return false, nil
+		if strings.Contains(strings.ToLower(stderr.String()+" "+err.Error()), "could not find service") {
+			return false, nil
+		}
+		if code, ok := pm.ExtractExitCode(err); ok && code == 113 {
+			return false, nil
+		}
+		return false, fmt.Errorf("launchctl list: %w", err)
 	}
 	return true, nil
 }
@@ -472,28 +489,54 @@ func (s *Scheduler) enableLinuxCrontab(ctx context.Context, bin string, interval
 }
 
 func (s *Scheduler) disableLinux(ctx context.Context) error {
-	if s.isSystemdUserAvailable(ctx) {
-		_ = s.runner().Run(ctx, "systemctl", []string{"--user", "disable", "--now", systemdTimerName}, nil, &bytes.Buffer{}, &bytes.Buffer{})
-		if unitDir, err := s.systemdUserDir(); err == nil {
-			_ = os.Remove(filepath.Join(unitDir, systemdTimerName))
-			_ = os.Remove(filepath.Join(unitDir, systemdServiceName))
-		}
-		_ = s.runner().Run(ctx, "systemctl", []string{"--user", "daemon-reload"}, nil, &bytes.Buffer{}, &bytes.Buffer{})
-	} else if unitDir, err := s.systemdUserDir(); err == nil {
-		_ = os.Remove(filepath.Join(unitDir, systemdTimerName))
-		_ = os.Remove(filepath.Join(unitDir, systemdServiceName))
+	systemd := s.isSystemdUserAvailable(ctx)
+	dir, err := s.systemdUserDir()
+	if err != nil {
+		return err
 	}
-
-	// Also remove any crontab fallback entry if present.
+	timer := filepath.Join(dir, systemdTimerName)
+	if _, err := os.Stat(timer); err == nil {
+		if !systemd {
+			return errors.New("cannot stop timer: systemd user session unavailable")
+		}
+		for _, args := range [][]string{{"--user", "disable", "--now", systemdTimerName}, {"--user", "daemon-reload"}} {
+			if err := s.runner().Run(ctx, "systemctl", args, nil, io.Discard, io.Discard); err != nil {
+				return fmt.Errorf("systemctl %s: %w", args[1], err)
+			}
+			if args[1] == "disable" {
+				for _, file := range []string{systemdServiceName, systemdTimerName} {
+					if err := os.Remove(filepath.Join(dir, file)); err != nil && !os.IsNotExist(err) {
+						return err
+					}
+				}
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	existing, err := s.readCrontab(ctx)
-	if err == nil && strings.Contains(existing, crontabMarker) {
-		filtered := filterCrontabLines(existing)
+	if errors.Is(err, exec.ErrNotFound) && systemd {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.Contains(existing, crontabMarker) {
 		var out strings.Builder
-		for _, line := range filtered {
+		for _, line := range filterCrontabLines(existing) {
 			out.WriteString(line)
 			out.WriteByte('\n')
 		}
-		_ = s.runner().Run(ctx, "crontab", []string{"-"}, strings.NewReader(out.String()), &bytes.Buffer{}, &bytes.Buffer{})
+		if err := s.runner().Run(ctx, "crontab", []string{"-"}, strings.NewReader(out.String()), io.Discard, io.Discard); err != nil {
+			return fmt.Errorf("remove scheduled check: %w", err)
+		}
+		current, err := s.readCrontab(ctx)
+		if err != nil {
+			return err
+		}
+		if strings.Contains(current, crontabMarker) {
+			return errors.New("scheduled check still present in crontab")
+		}
 	}
 	return nil
 }
@@ -527,7 +570,7 @@ func (s *Scheduler) readCrontab(ctx context.Context) (string, error) {
 	err := s.runner().Run(ctx, "crontab", []string{"-l"}, nil, &stdout, &stderr)
 	if err != nil {
 		lower := strings.ToLower(stderr.String())
-		if strings.Contains(lower, "no crontab") || (stdout.Len() == 0 && strings.TrimSpace(stderr.String()) == "") {
+		if strings.Contains(lower, "no crontab") {
 			return "", nil
 		}
 		return "", fmt.Errorf("crontab -l failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
@@ -740,53 +783,19 @@ WantedBy=timers.target
 }
 
 func cronScheduleFromDuration(d time.Duration) string {
-	totalMinutes := int(d / time.Minute)
 	switch {
-	case totalMinutes == 7*24*60:
+	case d == 7*24*time.Hour:
 		return "0 0 * * 0"
-	case totalMinutes >= 24*60 && totalMinutes%(24*60) == 0:
-		days := totalMinutes / (24 * 60)
-		if days == 1 {
-			return "0 0 * * *"
-		}
-		if days <= 28 {
-			return fmt.Sprintf("0 0 */%d * *", days)
-		}
-		return "0 0 1 * *"
-	case totalMinutes < 60:
-		switch {
-		case totalMinutes <= 17:
-			return "*/15 * * * *"
-		case totalMinutes <= 24:
-			return "*/20 * * * *"
-		case totalMinutes <= 44:
-			return "*/30 * * * *"
-		default:
-			return "0 * * * *"
-		}
+	case d == 24*time.Hour:
+		return "0 0 * * *"
+	case d == time.Hour:
+		return "0 * * * *"
+	case d >= MinInterval && d < time.Hour && d%time.Minute == 0 && time.Hour%d == 0:
+		return fmt.Sprintf("*/%d * * * *", d/time.Minute)
+	case d > time.Hour && d%time.Hour == 0 && (24*time.Hour)%d == 0:
+		return fmt.Sprintf("0 */%d * * *", d/time.Hour)
 	default:
-		// Snap hours to a clean divisor of 24 so cron runs at uniform intervals.
-		roundedHours := (totalMinutes + 30) / 60
-		divisors := []int{1, 2, 3, 4, 6, 8, 12, 24}
-		best := 1
-		bestDiff := 100
-		for _, div := range divisors {
-			diff := roundedHours - div
-			if diff < 0 {
-				diff = -diff
-			}
-			if diff <= bestDiff {
-				bestDiff = diff
-				best = div
-			}
-		}
-		if best == 1 {
-			return "0 * * * *"
-		}
-		if best >= 24 {
-			return "0 0 * * *"
-		}
-		return fmt.Sprintf("0 */%d * * *", best)
+		return ""
 	}
 }
 
@@ -816,7 +825,13 @@ func GenerateCrontabEntry(binaryPath string, interval time.Duration, notify bool
 	if interval < MinInterval {
 		return "", fmt.Errorf("interval %s must be at least %s", interval, MinInterval)
 	}
+	if strings.ContainsAny(binaryPath, "\r\n") {
+		return "", errors.New("invalid cron path")
+	}
 	expr := cronScheduleFromDuration(interval)
+	if expr == "" {
+		return "", fmt.Errorf("cron cannot represent %s exactly; choose a divisor of one hour or one day, or weekly", interval)
+	}
 	// Vixie cron converts unescaped '%' in the command field into newlines.
 	quotedPath := strings.ReplaceAll(shellQuotePOSIX(binaryPath), "%", `\%`)
 	return fmt.Sprintf("%s %s schedule run --quiet %s %s", expr, quotedPath, notifyArg(notify), crontabMarker), nil

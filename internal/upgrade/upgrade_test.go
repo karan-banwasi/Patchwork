@@ -33,16 +33,19 @@ func (m *mockUpgradeManager) IsAvailable(ctx context.Context) bool { return m.av
 func (m *mockUpgradeManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
 	return nil, nil
 }
+
 func (m *mockUpgradeManager) UpgradePackage(ctx context.Context, id string) error {
 	m.upgraded = append(m.upgraded, id)
 	return m.err
 }
+
 func (m *mockUpgradeManager) ValidateID(id string) error {
 	if strings.Contains(id, "invalid") {
 		return errors.New("invalid package id")
 	}
 	return nil
 }
+
 func (m *mockUpgradeManager) ShouldDefer(id string) bool {
 	return m.deferIDs != nil && m.deferIDs[id]
 }
@@ -543,5 +546,16 @@ func TestPlanAndExecutor_ScoopAndChocoDeferralPhase2(t *testing.T) {
 	}
 	if len(execOrder) != 4 || execOrder[2] != "scoop:main/pwsh" || execOrder[3] != "choco:microsoft-windows-terminal" {
 		t.Errorf("expected deferred packages to execute in Phase 2, got order: %v", execOrder)
+	}
+}
+
+func TestFailedManagerBlocksDependents(t *testing.T) {
+	a := &mockUpgradeManager{name: "a", err: errors.New("failed")}
+	b := &mockUpgradeManager{name: "b"}
+	r := pm.NewRegistry(a, b)
+	r.Settings = map[string]pm.ManagerSettings{"b": {After: []string{"a"}}}
+	summary := NewExecutor(r, nil, nil).Execute(t.Context(), NewPlan(r, []pm.PackageUpdate{{ManagerName: "b", Id: "two"}, {ManagerName: "a", Id: "one"}}, nil))
+	if len(b.upgraded) > 0 || len(a.upgraded) != 1 || summary.Failed != 2 {
+		t.Fatal(summary)
 	}
 }

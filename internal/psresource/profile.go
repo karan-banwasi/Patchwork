@@ -168,3 +168,10 @@ func (p *PSResourceManager) InstallPackage(ctx context.Context, id, version stri
 	}
 	return nil
 }
+
+func (p *PSResourceManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return p.InstallPackage(ctx, id, v)
+}

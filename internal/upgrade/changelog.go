@@ -23,17 +23,31 @@ func ChangelogURL(pkg pm.PackageUpdate) string {
 	}
 
 	mgr := strings.ToLower(strings.TrimSpace(pkg.ManagerName))
+	suffix := ""
+	if pm.ValidateVersion(pkg.AvailableVersion) == nil {
+		v := url.PathEscape(pkg.AvailableVersion)
+		switch mgr {
+		case "npm", "pnpm", "bun", "npm-global", "pnpm-global", "bun-global":
+			suffix = "/v/" + v
+		case "cargo", "rust", "dotnet", "dotnet-tool", "choco", "chocolatey", "psresource", "powershell", "psresourceget":
+			suffix = "/" + v
+		case "uv", "uv-tool", "pipx", "pipx-app", "pypi", "python":
+			suffix = v + "/"
+		case "gem", "rubygems", "ruby":
+			suffix = "/versions/" + v
+		}
+	}
 	switch mgr {
 	case "npm", "pnpm", "pnpm-global", "bun", "bun-global":
-		return "https://www.npmjs.com/package/" + escapePathPreserveSlash(id)
+		return "https://www.npmjs.com/package/" + escapePathPreserveSlash(id) + suffix
 	case "cargo", "rust":
-		return "https://crates.io/crates/" + url.PathEscape(id)
+		return "https://crates.io/crates/" + url.PathEscape(id) + suffix
 	case "uv", "uv-tool", "pipx", "pipx-app", "pypi", "python":
-		return "https://pypi.org/project/" + url.PathEscape(id) + "/"
+		return "https://pypi.org/project/" + url.PathEscape(id) + "/" + suffix
 	case "gem", "rubygems", "ruby":
-		return "https://rubygems.org/gems/" + url.PathEscape(id)
+		return "https://rubygems.org/gems/" + url.PathEscape(id) + suffix
 	case "dotnet", "dotnet-tool":
-		return "https://www.nuget.org/packages/" + url.PathEscape(id)
+		return "https://www.nuget.org/packages/" + url.PathEscape(id) + suffix
 	case "brew", "homebrew":
 		if strings.EqualFold(strings.TrimSpace(pkg.Source), "cask") {
 			return "https://formulae.brew.sh/cask/" + url.PathEscape(id)
@@ -47,9 +61,9 @@ func ChangelogURL(pkg pm.PackageUpdate) string {
 		}
 		return "https://winget.run/search?query=" + url.QueryEscape(id)
 	case "choco", "chocolatey":
-		return "https://community.chocolatey.org/packages/" + url.PathEscape(id)
+		return "https://community.chocolatey.org/packages/" + url.PathEscape(id) + suffix
 	case "psresource", "powershell", "psresourceget":
-		return "https://www.powershellgallery.com/packages/" + url.PathEscape(id)
+		return "https://www.powershellgallery.com/packages/" + url.PathEscape(id) + suffix
 	case "vscode", "code", "vs-code":
 		return "https://marketplace.visualstudio.com/items?itemName=" + url.QueryEscape(id)
 	case "flatpak", "flathub":
@@ -105,6 +119,7 @@ func RenderChangelogPreview(out io.Writer, pkgs []pm.PackageUpdate) {
 		url     string
 	}
 
+	counts := map[string]int{}
 	rows := make([]row, 0, len(pkgs))
 	maxIdLen := 10
 	maxMgrLen := 7
@@ -130,6 +145,7 @@ func RenderChangelogPreview(out io.Writer, pkgs []pm.PackageUpdate) {
 			url:     u,
 		}
 		rows = append(rows, r)
+		counts[bump]++
 
 		if n := utf8.RuneCountInString(r.id); n > maxIdLen {
 			maxIdLen = n
@@ -146,6 +162,7 @@ func RenderChangelogPreview(out io.Writer, pkgs []pm.PackageUpdate) {
 	}
 
 	fmt.Fprintln(out, "\n=== Changelog Preview ===")
+	fmt.Fprintf(out, "Major: %d | Minor: %d | Patch: %d | Other: %d\n", counts["major"], counts["minor"], counts["patch"], len(rows)-counts["major"]-counts["minor"]-counts["patch"])
 	rowFmt := fmt.Sprintf("  %%-%ds   %%-%ds   %%-%ds   %%-%ds   %%s\n", maxIdLen, maxMgrLen, maxBumpLen, maxVerLen)
 	fmt.Fprintf(out, rowFmt, "Package ID", "Manager", "Level", "Version", "Release / Package URL")
 	fmt.Fprintf(out, rowFmt, strings.Repeat("-", maxIdLen), strings.Repeat("-", maxMgrLen), strings.Repeat("-", maxBumpLen), strings.Repeat("-", maxVerLen), "---------------------")
