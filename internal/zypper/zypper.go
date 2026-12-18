@@ -23,6 +23,8 @@ var (
 	_ pm.BulkUpgrader         = (*ZypperManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*ZypperManager)(nil)
 	_ pm.OfflineConfigurable  = (*ZypperManager)(nil)
+	_ pm.NetworkDependent     = (*ZypperManager)(nil)
+	_ pm.VersionedUpgrader    = (*ZypperManager)(nil)
 	_ pm.IOConfigurable       = (*ZypperManager)(nil)
 )
 
@@ -52,6 +54,7 @@ func (z *ZypperManager) Aliases() []string {
 	return []string{"opensuse", "suse"}
 }
 
+func (*ZypperManager) RequiresNetwork() bool { return true }
 func (z *ZypperManager) SetOffline(offline bool) {
 	z.offline = offline
 }
@@ -146,11 +149,29 @@ func (z *ZypperManager) Cleanup(ctx context.Context, out io.Writer, errOut io.Wr
 	return runner.Run(ctx, runExe, runArgs, z.stdin, out, errOut)
 }
 
+func zypperIsSuccessExitCode(err error) bool {
+	code, ok := pm.ExtractExitCode(err)
+	// Zypper returns 102 (reboot needed) or 103 (zypper/stack restart needed) on successful transactions.
+	return ok && (code == 102 || code == 103)
+}
+
 func (z *ZypperManager) UpgradePackage(ctx context.Context, id string) error {
 	return z.UpgradePackages(ctx, []string{id})
 }
 
 func (z *ZypperManager) UpgradePackages(ctx context.Context, ids []string) error {
+	return z.upgrade(ctx, ids, "")
+}
+
+// UpgradeTo upgrades a zypper package to a specific version via `zypper update <id>=<version>`.
+func (z *ZypperManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return z.upgrade(ctx, []string{id}, v)
+}
+
+func (z *ZypperManager) upgrade(ctx context.Context, ids []string, targetVersion string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -181,9 +202,13 @@ func (z *ZypperManager) UpgradePackages(ctx context.Context, ids []string) error
 		args = append(args, "--no-refresh")
 	}
 	args = append(args, "update")
-	args = append(args, ids...)
+	if targetVersion != "" && len(ids) == 1 {
+		args = append(args, ids[0]+"="+targetVersion)
+	} else {
+		args = append(args, ids...)
+	}
 	runExe, runArgs := pm.WrapSudo(exe, args)
-	if err := runner.Run(ctx, runExe, runArgs, z.stdin, stdout, stderr); err != nil {
+	if err := runner.Run(ctx, runExe, runArgs, z.stdin, stdout, stderr); err != nil && !zypperIsSuccessExitCode(err) {
 		return fmt.Errorf("zypper update failed for %s: %w", strings.Join(ids, ", "), err)
 	}
 	return nil

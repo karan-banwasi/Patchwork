@@ -30,6 +30,7 @@ import (
 
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/selfupdate"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -54,7 +55,6 @@ type testSigstorePKI struct {
 	rekorKey      *ecdsa.PrivateKey
 	rekorLogIDB64 string
 	rekorLogIDHex string
-	trustRoot     *attestationTrustRoot
 }
 
 func newTestSigstorePKI(t *testing.T) *testSigstorePKI {
@@ -118,26 +118,20 @@ func newTestSigstorePKI(t *testing.T) *testSigstorePKI {
 	rekorLogIDB64 := base64.StdEncoding.EncodeToString(keyIDSum[:])
 	rekorLogIDHex := hex.EncodeToString(keyIDSum[:])
 
-	roots := x509.NewCertPool()
-	roots.AddCert(rootCert)
-	tr := &attestationTrustRoot{
-		fulcioRoots:            roots,
-		fulcioIntermediateDERs: [][]byte{interDER},
-		rekorKeys: map[string]rekorKeyEntry{
-			rekorLogIDHex: {
-				pub:        &rekorKey.PublicKey,
-				validStart: now.Add(-24 * time.Hour),
-				validEnd:   now.Add(24 * time.Hour),
-			},
-		},
-	}
-
-	prev := attestationTrustRootOverride
-	attestationTrustRootOverride = tr
-	t.Cleanup(func() {
-		attestationTrustRootOverride = prev
+	doc, err := json.Marshal(map[string]any{
+		"certificateAuthorities": []any{map[string]any{"certChain": map[string]any{"certificates": []any{map[string]any{"rawBytes": rootDER}, map[string]any{"rawBytes": interDER}}}}},
+		"tlogs":                  []any{map[string]any{"logId": map[string]any{"keyId": rekorLogIDB64}, "publicKey": map[string]any{"rawBytes": rekorPubDER, "validFor": map[string]any{"start": now.Add(-24 * time.Hour), "end": now.Add(24 * time.Hour)}}}},
 	})
-
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := selfupdate.NewVerifier(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := verifyAttestationBundle
+	verifyAttestationBundle = verifier
+	t.Cleanup(func() { verifyAttestationBundle = prev })
 	return &testSigstorePKI{
 		rootCert:      rootCert,
 		rootKey:       rootKey,
@@ -146,7 +140,6 @@ func newTestSigstorePKI(t *testing.T) *testSigstorePKI {
 		rekorKey:      rekorKey,
 		rekorLogIDB64: rekorLogIDB64,
 		rekorLogIDHex: rekorLogIDHex,
-		trustRoot:     tr,
 	}
 }
 
@@ -573,8 +566,8 @@ func TestPerformSelfUpdate_ChecksumVerification(t *testing.T) {
 		if err != nil {
 			t.Fatalf("expected self-update to succeed, got: %v", err)
 		}
-		if _, err := os.Stat(staleTmp); !os.IsNotExist(err) {
-			t.Errorf("expected stale update file to be cleaned up")
+		if _, err := os.Stat(staleTmp); err != nil {
+			t.Errorf("unrelated file removed: %v", err)
 		}
 		gotBytes, _ := os.ReadFile(exePath)
 		if !bytes.Equal(gotBytes, payload) {
@@ -650,52 +643,6 @@ invalid-short-hash pw-invalid
 
 	if _, ok := sums["pw-invalid"]; ok {
 		t.Errorf("expected invalid hash line to be excluded")
-	}
-}
-
-func TestCleanupStaleUpdateFiles(t *testing.T) {
-	tmpDir := t.TempDir()
-	exePath := filepath.Join(tmpDir, "pw.exe")
-	if err := os.WriteFile(exePath, []byte("active-binary"), 0755); err != nil {
-		t.Fatal(err)
-	}
-
-	staleFiles := []string{
-		exePath + ".old",
-		filepath.Join(tmpDir, "pw-update-1234.exe"),
-		filepath.Join(tmpDir, "pw-update-5678"),
-	}
-	keptFiles := []string{
-		exePath,
-		filepath.Join(tmpDir, "pw"),
-		filepath.Join(tmpDir, "unrelated.txt"),
-	}
-
-	for _, f := range staleFiles {
-		if err := os.WriteFile(f, []byte("stale"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, f := range keptFiles {
-		if f == exePath {
-			continue
-		}
-		if err := os.WriteFile(f, []byte("keep"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	cleanupStaleUpdateFiles(tmpDir, exePath)
-
-	for _, f := range staleFiles {
-		if _, err := os.Stat(f); !os.IsNotExist(err) {
-			t.Errorf("expected stale file %s to be deleted, but it exists", f)
-		}
-	}
-	for _, f := range keptFiles {
-		if _, err := os.Stat(f); err != nil {
-			t.Errorf("expected kept file %s to exist, error: %v", f, err)
-		}
 	}
 }
 
@@ -1815,19 +1762,6 @@ func TestPassiveSelfUpdateNotice(t *testing.T) {
 	})
 }
 
-func TestSelfUpdate_EmbeddedTrustedRoot(t *testing.T) {
-	trust, err := loadSigstoreTrustRoot(embeddedSigstoreTrustedRoot)
-	if err != nil {
-		t.Fatalf("failed to load embedded sigstore trusted root: %v", err)
-	}
-	if len(trust.rekorKeys) == 0 {
-		t.Fatal("expected embedded sigstore trusted root to contain Rekor keys")
-	}
-	if len(trust.fulcioIntermediateDERs) == 0 {
-		t.Fatal("expected embedded sigstore trusted root to contain Fulcio intermediates")
-	}
-}
-
 func TestSelfUpdate_GHTokenHostHeader(t *testing.T) {
 	payload := []byte("authenticated-binary-payload")
 	sum := sha256.Sum256(payload)
@@ -2257,4 +2191,126 @@ func TestPassiveSelfUpdateNotice_Proxy(t *testing.T) {
 			t.Errorf("expected notice from GitHub fallback, got %q", errBuf.String())
 		}
 	})
+}
+
+func TestSelfUpdate_UpToDateSkipsLockAndCleansMarkedWindowsBackups(t *testing.T) {
+	if os.Geteuid() != 0 {
+		roDir := t.TempDir()
+		exePath := filepath.Join(roDir, "pw")
+		if err := os.WriteFile(exePath, []byte("current"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roDir, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0755) })
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(ghRelease{TagName: "v2.0.0"})
+		}))
+		defer srv.Close()
+
+		var out bytes.Buffer
+		err := performSelfUpdate(context.Background(), srv.Client(), srv.URL, "v2.0.0", "linux", "amd64", exePath, selfUpdateOptions{}, &out)
+		if err != nil {
+			t.Fatalf("expected up-to-date self-update on read-only dir without lock to succeed, got: %v", err)
+		}
+		entries, _ := os.ReadDir(roDir)
+		if len(entries) != 1 || entries[0].Name() != "pw" {
+			t.Fatalf("expected no lock files created in exe dir, got %v", entries)
+		}
+	}
+
+	// Verify lock path lives in private cache dir rather than exeDir.
+	t.Setenv("PATCHWORK_CACHE", filepath.Join(t.TempDir(), "cache", "completions.json"))
+	lp, err := selfUpdateLockPath("/usr/local/bin/pw")
+	if err != nil || !strings.Contains(lp, filepath.Join("cache", "locks", "selfupdate-")) {
+		t.Fatalf("unexpected lock path: %q, err=%v", lp, err)
+	}
+
+	// Verify Windows stale backup cleanup removes only marked backup dirs safely.
+	winDir := t.TempDir()
+	marked := filepath.Join(winDir, selfUpdateBackupPrefix+"old")
+	if err := os.MkdirAll(marked, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(marked, selfUpdateBackupMarker), []byte("pw"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(marked, "pw.exe"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unmarked := filepath.Join(winDir, selfUpdateBackupPrefix+"user")
+	if err := os.MkdirAll(unmarked, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unmarked, "pw.exe"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupStaleWindowsBackups(winDir)
+	if _, err := os.Stat(marked); !os.IsNotExist(err) {
+		t.Fatalf("expected marked stale backup dir removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(unmarked, "pw.exe")); err != nil {
+		t.Fatalf("expected unmarked dir untouched, stat err=%v", err)
+	}
+}
+
+func TestCleanupPreservesLegacyRecoveryBackup(t *testing.T) {
+	root := t.TempDir()
+	dir, err := os.MkdirTemp(root, selfUpdateBackupPrefix+"*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Older releases wrote this marker before attempting replacement.
+	for name, data := range map[string]string{".patchwork-backup": "pw", "pw.exe": "original"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cleanupStaleWindowsBackups(root)
+	if data, err := os.ReadFile(filepath.Join(dir, "pw.exe")); err != nil || string(data) != "original" {
+		t.Fatalf("lost recovery copy: %q, %v", data, err)
+	}
+}
+
+func TestWindowsReplacementRecovery(t *testing.T) {
+	for _, scenario := range []string{"success", "rollback", "failed rollback"} {
+		t.Run(scenario, func(t *testing.T) {
+			root := t.TempDir()
+			exe, tmp := filepath.Join(root, "pw.exe"), filepath.Join(root, "new.exe")
+			for path, data := range map[string]string{exe: "original", tmp: "new"} {
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var backup string
+			err := replaceWindowsBinary(exe, tmp, func(from, to string) error {
+				if from == exe {
+					backup = to
+				}
+				if scenario == "failed rollback" && to == exe || scenario == "rollback" && from == tmp {
+					return os.ErrPermission
+				}
+				return os.Rename(from, to)
+			})
+			if (err == nil) != (scenario == "success") {
+				t.Fatalf("replacement error: %v", err)
+			}
+			cleanupStaleWindowsBackups(root)
+			path, want := exe, "original"
+			if scenario == "success" {
+				want = "new"
+			}
+			if scenario == "failed rollback" {
+				path = backup
+				if !strings.Contains(err.Error(), backup) {
+					t.Fatalf("missing recovery path: %v", err)
+				}
+			}
+			if data, readErr := os.ReadFile(path); readErr != nil || string(data) != want {
+				t.Fatalf("expected %s at %s, got %q, %v", want, path, data, readErr)
+			}
+		})
+	}
 }

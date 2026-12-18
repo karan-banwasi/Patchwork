@@ -282,3 +282,14 @@ func TestAsdfManager_OfflineMode(t *testing.T) {
 		t.Fatalf("expected offline skip warning with 0 calls, got updates=%+v, warnings=%v, err=%v, called=%v", updates, warnings, err, called)
 	}
 }
+
+func TestAsdf_ParseCurrentWithSpacesInSource(t *testing.T) {
+	out := "nodejs          22.1.0          /Users/jane doe/.tool-versions true\npython          3.12.0          /Users/jane doe/.tool-versions false\n"
+	pkgs, err := parseAsdfCurrent(out)
+	if err != nil {
+		t.Fatalf("parseAsdfCurrent failed: %v", err)
+	}
+	if len(pkgs) != 1 || pkgs[0].Id != "nodejs" || pkgs[0].Version != "22.1.0" {
+		t.Fatalf("expected only nodejs installed when source path contains spaces, got %+v", pkgs)
+	}
+}

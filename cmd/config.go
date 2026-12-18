@@ -81,6 +81,11 @@ func newConfigSetCmd() *cobra.Command {
 		Args:      cobra.ExactArgs(2),
 		ValidArgs: config.SettableKeys,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			unlock, err := config.Lock(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("failed to load config: %w", err)
@@ -105,6 +110,11 @@ func newConfigUnsetCmd() *cobra.Command {
 		Args:      cobra.ExactArgs(1),
 		ValidArgs: config.SupportedKeys,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			unlock, err := config.Lock(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			cfg, err := config.Load()
 			if err != nil {
 				return fmt.Errorf("failed to load config: %w", err)
@@ -150,6 +160,11 @@ func newConfigEditCmd() *cobra.Command {
 		Long:  `Open the Patchwork configuration file in $EDITOR, $VISUAL, or default system editor.`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			unlock, err := config.Lock(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer unlock()
 			path, err := config.ConfigPath()
 			if err != nil {
 				return fmt.Errorf("failed to resolve config path: %w", err)

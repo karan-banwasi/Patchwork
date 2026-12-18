@@ -16,6 +16,12 @@ pw schedule disable [flags]
   -h, --help   help for disable
 ```
 
+### Options inherited from parent commands
+
+```
+      --diagnostics   Log command timing and exit code as JSON to stderr, omitting arguments and output
+```
+
 ### SEE ALSO
 
 * [pw schedule](pw_schedule.md)	 - Manage scheduled background update checks and desktop notifications

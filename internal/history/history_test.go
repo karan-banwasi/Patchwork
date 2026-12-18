@@ -213,7 +213,7 @@ func TestFindLatestForPackageAndFindEntry(t *testing.T) {
 		t.Errorf("expected nil for nonexistent run, got %+v", notFound)
 	}
 
-	// Empty FromVersion run should not shadow an earlier run with a recorded FromVersion
+	// The latest upgrade is authoritative even if its prior version is unknown.
 	_ = Append(Entry{
 		RunID:     "run-empty-ver",
 		Timestamp: time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC),
@@ -226,7 +226,40 @@ func TestFindLatestForPackageAndFindEntry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindLatestForPackage after empty version run failed: %v", err)
 	}
-	if latestEntry == nil || latestEntry.RunID != "run-mid" || latestItem.FromVersion != "2.44.0" {
-		t.Errorf("expected run-mid (FromVersion 2.44.0) not shadowed by empty version run, got entry=%+v item=%+v", latestEntry, latestItem)
+	if latestEntry == nil || latestEntry.RunID != "run-empty-ver" || latestItem.FromVersion != "" {
+		t.Errorf("expected latest run with unknown previous version, got entry=%+v item=%+v", latestEntry, latestItem)
+	}
+}
+
+func TestUnknownUpgradeDoesNotFallBack(t *testing.T) {
+	t.Setenv("PATCHWORK_HISTORY", filepath.Join(t.TempDir(), "history"))
+	for _, v := range []string{"1.0", ""} {
+		if err := Append(Entry{Items: []Item{{ID: "demo", Status: "Succeeded", FromVersion: v}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item, _, err := FindLatestForPackage("", "demo")
+	if err != nil || item == nil || item.FromVersion != "" {
+		t.Fatalf("%+v %v", item, err)
+	}
+}
+
+func TestOversizedLineAndRetention(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "history")
+	t.Setenv("PATCHWORK_HISTORY", p)
+	if err := os.WriteFile(p, []byte(strings.Repeat("x", 5<<20)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"old", "new"} {
+		if err := Append(Entry{RunID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Retain(1); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := LoadAll()
+	if err != nil || len(entries) != 1 || entries[0].RunID != "new" {
+		t.Fatal(entries, err)
 	}
 }

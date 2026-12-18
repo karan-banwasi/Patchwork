@@ -12,7 +12,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
+	"github.com/karan-banwasi/patchwork/internal/history"
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/schedule"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
 	"github.com/spf13/cobra"
 )
@@ -35,12 +37,13 @@ type doctorConfigJSON struct {
 }
 
 type doctorManagerJSON struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Available  bool   `json:"available"`
-	Disabled   bool   `json:"disabled"`
-	Version    string `json:"version,omitempty"`
-	Executable string `json:"executable,omitempty"`
+	Capabilities *pm.Capabilities `json:"capabilities,omitempty"`
+	Name         string           `json:"name"`
+	Status       string           `json:"status"`
+	Available    bool             `json:"available"`
+	Disabled     bool             `json:"disabled"`
+	Version      string           `json:"version,omitempty"`
+	Executable   string           `json:"executable,omitempty"`
 }
 
 type doctorJSONOutput struct {
@@ -93,7 +96,7 @@ func findPWInstallationsOnPath(pathEnv string) []string {
 const doctorProbeTimeout = 5 * time.Second
 
 func newDoctorCmd() *cobra.Command {
-	var asJSON bool
+	var asJSON, verbose, permissions, capabilities bool
 
 	cmd := &cobra.Command{
 		Use:     "doctor",
@@ -117,6 +120,25 @@ func newDoctorCmd() *cobra.Command {
 
 			pwPaths := findPWInstallationsOnPath(os.Getenv("PATH"))
 			var warnings []string
+			if permissions || verbose {
+				for _, p := range []string{cfgPath, cachePath, history.HistoryPath(), schedule.StatePath()} {
+					if p == "" {
+						warnings = append(warnings, "No private storage path available")
+						continue
+					}
+					st, err := os.Lstat(p)
+					if os.IsNotExist(err) {
+						continue
+					}
+					if err != nil {
+						warnings = append(warnings, err.Error())
+						continue
+					}
+					if !st.Mode().IsRegular() || runtime.GOOS != "windows" && st.Mode().Perm()&0077 != 0 {
+						warnings = append(warnings, fmt.Sprintf("Check permissions on %s (%s)", p, st.Mode()))
+					}
+				}
+			}
 			if len(pwPaths) > 1 {
 				warnings = append(warnings, fmt.Sprintf("Multiple pw installations found on PATH (%d). %s takes precedence.", len(pwPaths), pwPaths[0]))
 			}
@@ -188,6 +210,11 @@ func newDoctorCmd() *cobra.Command {
 						Available: r.available,
 						Disabled:  r.disabled,
 					}
+					if capabilities || verbose {
+						m, _ := reg.GetManager(r.name)
+						c := pm.Describe(m)
+						item.Capabilities = &c
+					}
 					if r.version != "" && r.version != "-" {
 						item.Version = r.version
 					}
@@ -222,9 +249,12 @@ func newDoctorCmd() *cobra.Command {
 
 			if len(pwPaths) > 0 {
 				fmt.Fprintf(out, "  PATH Binaries:   %s\n", strings.Join(pwPaths, ", "))
-				for _, w := range warnings {
-					fmt.Fprintf(out, "  Warning: %s\n", w)
-				}
+			}
+			if permissions || verbose {
+				fmt.Fprintln(out, "  Storage permission checks completed.")
+			}
+			for _, w := range warnings {
+				fmt.Fprintf(out, "  Warning: %s\n", w)
 			}
 			fmt.Fprintln(out)
 
@@ -234,11 +264,18 @@ func newDoctorCmd() *cobra.Command {
 			fmt.Fprintf(out, hdrFmt, strings.Repeat("-", maxName), strings.Repeat("-", maxStatus), strings.Repeat("-", maxVer), "----------")
 			for _, r := range rows {
 				fmt.Fprintf(out, hdrFmt, r.name, r.status, r.version, r.path)
+				if capabilities || verbose {
+					m, _ := reg.GetManager(r.name)
+					fmt.Fprintf(out, "    %s\n", pm.Describe(m))
+				}
 			}
 			return nil
 		},
 	}
 
+	cmd.Flags().BoolVar(&verbose, "verbose", false, "Show capabilities and storage permission checks")
+	cmd.Flags().BoolVar(&permissions, "permissions", false, "Check storage file permissions")
+	cmd.Flags().BoolVar(&capabilities, "capabilities", false, "Show manager capabilities")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output diagnostics as JSON")
 	return cmd
 }

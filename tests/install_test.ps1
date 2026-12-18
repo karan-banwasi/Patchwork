@@ -280,6 +280,52 @@ Assert-Equal "Update-UserPathRegistry is idempotent with trailing backslash" "$a
 $added3 = Update-UserPathRegistry -InstallDir "$env:USERPROFILE\bin\" -MockRegistry $mockReg -SkipBroadcast
 Assert-Equal "Update-UserPathRegistry matches expanded %USERPROFILE% entry" "$added3" "False"
 
+# Test 22: Test-AttestationProvenance cosign fallback and fail-closed checks
+$threw22 = $false
+try {
+    Test-AttestationProvenance -BinaryPath "dummy.exe" -Repo "karan-banwasi/Patchwork" -HasGh:$false -HasCosign:$false
+} catch {
+    $threw22 = $true
+}
+Assert-Equal "Test-AttestationProvenance fails without gh or cosign" "$threw22" "True"
+
+$capturedIdentity23 = ""
+$capturedHeaders23 = $null
+$dummy23 = [System.IO.Path]::GetTempFileName()
+"payload" | Set-Content -Path $dummy23
+$res23 = Test-AttestationProvenance -BinaryPath $dummy23 -Repo "Karan-Banwasi/Patchwork" `
+    -BundleUrl "https://github.com/o/r/pw.exe.sigstore.json" -Headers @{ Authorization = "Bearer tok" } `
+    -HasGh:$false -HasCosign:$true `
+    -DownloadFile {
+        param($Uri, $OutFile, $RequestHeaders)
+        $script:capturedHeaders23 = $RequestHeaders
+        "{}" | Set-Content -Path $OutFile
+    } `
+    -CosignRunner {
+        param($BundlePath, $IdentityRegex, $TargetPath)
+        $script:capturedIdentity23 = $IdentityRegex
+        return [PSCustomObject]@{ Output = "OK"; ExitCode = 0 }
+    }
+Assert-Equal "Test-AttestationProvenance cosign fallback succeeds" "$res23" "True"
+$hasInsensitiveRepo = $script:capturedIdentity23 -like '*(?i:Karan-Banwasi/Patchwork)*'
+Assert-Equal "Test-AttestationProvenance cosign regex uses case-insensitive repo" "$hasInsensitiveRepo" "True"
+Assert-Equal "Test-AttestationProvenance passes request headers to bundle download" "$($script:capturedHeaders23.Authorization)" "Bearer tok"
+$bundleRemoved23 = -not (Test-Path "$dummy23.sigstore.json")
+Assert-Equal "Test-AttestationProvenance cleans up bundle after cosign" "$bundleRemoved23" "True"
+
+$threw24 = $false
+try {
+    Test-AttestationProvenance -BinaryPath $dummy23 -Repo "karan-banwasi/Patchwork" `
+        -BundleUrl "https://github.com/o/r/pw.exe.sigstore.json" `
+        -HasGh:$false -HasCosign:$true `
+        -DownloadFile { param($Uri, $OutFile, $RequestHeaders) "{}" | Set-Content -Path $OutFile } `
+        -CosignRunner { param($BundlePath, $IdentityRegex, $TargetPath) return [PSCustomObject]@{ Output = "bad sig"; ExitCode = 1 } }
+} catch {
+    $threw24 = $true
+}
+Remove-Item -LiteralPath $dummy23 -Force -ErrorAction SilentlyContinue
+Assert-Equal "Test-AttestationProvenance fails closed when cosign returns non-zero" "$threw24" "True"
+
 $resultColor = if ($failCount -eq 0) { 'Green' } else { 'Red' }
 Write-Host "`nTest Results: $passCount passed, $failCount failed." -ForegroundColor $resultColor
 if ($failCount -ne 0) {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/version"
 )
 
 var (
@@ -69,7 +70,7 @@ func parseMiseLsJSON(output string) ([]pm.InstalledPackage, error) {
 				continue
 			}
 			prev, exists := byID[id]
-			if !exists || (entry.Active && !prev.Active) {
+			if !exists || (entry.Active && !prev.Active) || (entry.Active == prev.Active && version.Compare("mise", prev.Version, entry.Version) < 0) {
 				byID[id] = entry
 			}
 		}
@@ -88,7 +89,7 @@ func parseMiseLsJSON(output string) ([]pm.InstalledPackage, error) {
 					continue
 				}
 				prev, exists := byID[id]
-				if !exists || (entry.Active && !prev.Active) {
+				if !exists || (entry.Active && !prev.Active) || (entry.Active == prev.Active && version.Compare("mise", prev.Version, entry.Version) < 0) {
 					byID[id] = entry
 				}
 			}

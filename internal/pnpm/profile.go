@@ -35,7 +35,8 @@ func (p *PnpmManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage,
 	}
 
 	var stdout, stderr bytes.Buffer
-	if err := runner.Run(ctx, exe, []string{"list", "-g", "--depth=0", "--json"}, nil, &stdout, &stderr); err != nil {
+	args := []string{"list", "-g", "--depth=0", "--json"}
+	if err := runner.Run(ctx, exe, args, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if isPnpmNoPkgManifest(errMsg) {
 			return []pm.InstalledPackage{}, nil
@@ -130,4 +131,11 @@ func (p *PnpmManager) InstallPackage(ctx context.Context, id, version string) er
 		return fmt.Errorf("pnpm install failed for %s: %w", id, err)
 	}
 	return nil
+}
+
+func (m *PnpmManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return m.InstallPackage(ctx, id, v)
 }

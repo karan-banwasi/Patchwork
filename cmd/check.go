@@ -13,6 +13,7 @@ import (
 )
 
 type checkOptions struct {
+	policy        releasePolicy
 	manager       string
 	byManager     bool
 	json          bool
@@ -57,6 +58,9 @@ func newCheckCmd() *cobra.Command {
 				registry.SetOffline(true)
 			}
 
+			if err := opts.policy.validate(registry.Offline); err != nil {
+				return err
+			}
 			if opts.timeout > 0 {
 				registry.FetchTimeout = opts.timeout
 			}
@@ -109,6 +113,10 @@ func newCheckCmd() *cobra.Command {
 				return err
 			}
 
+			updates, policySkipped, err = opts.policy.filter(cmd, registry, updates, policySkipped)
+			if err != nil {
+				return err
+			}
 			if opts.json {
 				type jsonPackage struct {
 					Name             string `json:"name"`
@@ -221,6 +229,7 @@ func newCheckCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&opts.offline, "offline", false, "Disable network access and check using only local caches")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", 0, "Per-manager timeout when querying updates (0 uses manager defaults)")
 	cmd.Flags().StringSliceVar(&opts.exclude, "exclude", nil, "Exclude packages matching glob pattern (comma-separated or repeatable)")
+	opts.policy.bind(cmd, "security")
 	cmd.Flags().StringVar(&opts.level, "level", "", "Maximum semver bump level to include (patch, minor, major)")
 	cmd.Flags().BoolVar(&opts.changelog, "changelog", false, "Display changelog/release preview URLs for available updates")
 	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)

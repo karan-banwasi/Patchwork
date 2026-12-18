@@ -39,7 +39,7 @@ func Compare(ecosystem, v1, v2 string) int {
 	v1 = strings.TrimSpace(v1)
 	v2 = strings.TrimSpace(v2)
 
-	if strings.EqualFold(v1, v2) {
+	if v1 == v2 {
 		return 0
 	}
 	if v1 == "" {
@@ -51,6 +51,9 @@ func Compare(ecosystem, v1, v2 string) int {
 
 	// Handle special sentinel values
 	if strings.EqualFold(v1, "unknown") || strings.EqualFold(v1, "dev") {
+		if strings.EqualFold(v2, "unknown") || strings.EqualFold(v2, "dev") {
+			return 0
+		}
 		return -1
 	}
 	if strings.EqualFold(v2, "unknown") || strings.EqualFold(v2, "dev") {
@@ -59,6 +62,12 @@ func Compare(ecosystem, v1, v2 string) int {
 
 	eco := strings.ToLower(ecosystem)
 
+	switch eco {
+	case "rpm", "dnf", "zypper":
+		return compareEVR(v1, v2, false)
+	case "arch", "pacman":
+		return compareEVR(v1, v2, true)
+	}
 	if isLinuxEcosystem(eco) {
 		return compareLinuxPkg(v1, v2)
 	}
@@ -127,7 +136,7 @@ func linuxCharOrder(b byte) int {
 	}
 }
 
-// compareLinuxSegment compares Debian/RPM version strings following dpkg/rpmvercmp
+// compareLinuxSegment compares Debian/RPM version strings following dpkg
 // rules: '~' sorts before end-of-string, letters sort before non-letters, and digit
 // runs are compared numerically without leading zeros.
 func compareLinuxSegment(a, b string) int {

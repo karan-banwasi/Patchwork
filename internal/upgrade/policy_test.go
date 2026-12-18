@@ -299,3 +299,9 @@ func TestExecutor_ParallelismAndDeferral(t *testing.T) {
 		t.Errorf("expected maxActive <= 2 for Concurrency=2, got %d", maxActive.Load())
 	}
 }
+
+func TestChangelogExactRelease(t *testing.T) {
+	if url := ChangelogURL(pm.PackageUpdate{ManagerName: "npm", Id: "@types/node", AvailableVersion: "1.2.3"}); url != "https://www.npmjs.com/package/@types/node/v/1.2.3" {
+		t.Fatal(url)
+	}
+}

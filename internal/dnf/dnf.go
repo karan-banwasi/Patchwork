@@ -25,6 +25,9 @@ var (
 	_ pm.BulkUpgrader         = (*DnfManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*DnfManager)(nil)
 	_ pm.OfflineConfigurable  = (*DnfManager)(nil)
+	_ pm.OfflineUpgrader      = (*DnfManager)(nil)
+	_ pm.VersionedUpgrader    = (*DnfManager)(nil)
+	_ pm.SecurityProvider     = (*DnfManager)(nil)
 	_ pm.IOConfigurable       = (*DnfManager)(nil)
 	_ pm.TimeoutProvider      = (*DnfManager)(nil)
 )
@@ -162,6 +165,17 @@ func (d *DnfManager) UpgradePackage(ctx context.Context, id string) error {
 }
 
 func (d *DnfManager) UpgradePackages(ctx context.Context, ids []string) error {
+	return d.upgrade(ctx, ids, "")
+}
+
+func (d *DnfManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return d.upgrade(ctx, []string{id}, v)
+}
+
+func (d *DnfManager) upgrade(ctx context.Context, ids []string, v string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -191,7 +205,11 @@ func (d *DnfManager) UpgradePackages(ctx context.Context, ids []string) error {
 	if d.offline {
 		args = append(args, "--cacheonly")
 	}
-	args = append(args, ids...)
+	if v != "" {
+		args = append(args, ids[0]+"-"+v)
+	} else {
+		args = append(args, ids...)
+	}
 	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, d.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("dnf upgrade failed for %s: %w", strings.Join(ids, ", "), err)
@@ -240,6 +258,14 @@ func (d *DnfManager) queryInstalledRPMs(ctx context.Context, runner pm.Runner) m
 }
 
 func (d *DnfManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	return d.updates(ctx, false)
+}
+
+func (d *DnfManager) SecurityUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
+	return d.updates(ctx, true)
+}
+
+func (d *DnfManager) updates(ctx context.Context, security bool) ([]pm.PackageUpdate, error) {
 	exe, err := d.Path()
 	if err != nil {
 		return nil, err
@@ -250,6 +276,9 @@ func (d *DnfManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdat
 	}
 
 	args := []string{"check-update", "--quiet"}
+	if security {
+		args = append(args, "--security")
+	}
 	if d.offline {
 		args = append(args, "--cacheonly")
 	}
@@ -361,3 +390,5 @@ func parseDnfCheckUpdate(output string, installedMap map[string]string) ([]pm.Pa
 
 	return updates, nil
 }
+
+func (*DnfManager) SupportsOfflineUpgrade() bool { return true }

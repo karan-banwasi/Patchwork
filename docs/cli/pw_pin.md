@@ -19,6 +19,12 @@ pw pin <package-id> [package-id...] [flags]
       --version string   Version constraint for pin (e.g. '<23', '~22.0.0')
 ```
 
+### Options inherited from parent commands
+
+```
+      --diagnostics   Log command timing and exit code as JSON to stderr, omitting arguments and output
+```
+
 ### SEE ALSO
 
 * [pw](pw.md)	 - Patchwork is a CLI tool to manage package updates

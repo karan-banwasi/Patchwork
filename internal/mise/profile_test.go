@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
 
 type mockProfileRunner struct {
@@ -92,5 +94,15 @@ func TestMise_ListInstalledSkipsUninstalledEntries(t *testing.T) {
 	}
 	if len(pkgs) != 1 || pkgs[0].ID != "node" || pkgs[0].Version != "20.12.0" {
 		t.Fatalf("expected only installed node 20.12.0, got %+v", pkgs)
+	}
+}
+
+func TestMise_TieBreaksSameActiveByHighestVersionAndNotExact(t *testing.T) {
+	if _, ok := any(NewMiseManager()).(pm.VersionedUpgrader); ok {
+		t.Fatal("mise must not advertise VersionedUpgrader")
+	}
+	pkgs, err := parseMiseLsJSON(`{"node": [{"version": "18.0.0", "active": true, "installed": true}, {"version": "22.5.0", "active": true, "installed": true}]}`)
+	if err != nil || len(pkgs) != 1 || pkgs[0].Version != "22.5.0" {
+		t.Fatalf("expected highest active version 22.5.0, got %+v err=%v", pkgs, err)
 	}
 }

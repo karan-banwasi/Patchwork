@@ -22,7 +22,9 @@ var (
 	_ pm.Locator             = (*UvManager)(nil)
 	_ pm.Cleaner             = (*UvManager)(nil)
 	_ pm.WarningFetcher      = (*UvManager)(nil)
+	_ pm.VersionedUpgrader   = (*UvManager)(nil)
 	_ pm.OfflineConfigurable = (*UvManager)(nil)
+	_ pm.OfflineUpgrader     = (*UvManager)(nil)
 	_ pm.NetworkDependent    = (*UvManager)(nil)
 	_ pm.IOConfigurable      = (*UvManager)(nil)
 )
@@ -146,7 +148,7 @@ func parseUvToolList(output string) []pm.PackageUpdate {
 
 // GetAvailableUpdatesWithWarnings queries PyPI and collects partial failure warnings.
 func (u *UvManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.PackageUpdate, []error, error) {
-	exe, err := uvPath()
+	exe, err := u.resolveExe()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -157,7 +159,11 @@ func (u *UvManager) GetAvailableUpdatesWithWarnings(ctx context.Context) ([]pm.P
 	}
 
 	var stdout, stderr bytes.Buffer
-	if err := runner.Run(ctx, exe, []string{"tool", "list"}, nil, &stdout, &stderr); err != nil {
+	listArgs := []string{"tool", "list"}
+	if u.offline {
+		listArgs = append(listArgs, "--offline")
+	}
+	if err := runner.Run(ctx, exe, listArgs, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg != "" {
 			return nil, nil, fmt.Errorf("failed to list uv tools: %w: %s", err, errMsg)
@@ -233,10 +239,22 @@ func (u *UvManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate
 }
 
 func (u *UvManager) UpgradePackage(ctx context.Context, id string) error {
+	return u.upgrade(ctx, id, "")
+}
+
+// UpgradeTo upgrades an installed uv tool to an exact target version.
+func (u *UvManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return u.upgrade(ctx, id, v)
+}
+
+func (u *UvManager) upgrade(ctx context.Context, id, targetVersion string) error {
 	if err := u.ValidateID(id); err != nil {
 		return err
 	}
-	exe, err := uvPath()
+	exe, err := u.resolveExe()
 	if err != nil {
 		return err
 	}
@@ -252,8 +270,18 @@ func (u *UvManager) UpgradePackage(ctx context.Context, id string) error {
 	if stderr == nil {
 		stderr = io.Discard
 	}
-	if err := runner.Run(ctx, exe, []string{"tool", "upgrade", id}, u.stdin, stdout, stderr); err != nil {
-		return fmt.Errorf("uv tool upgrade failed for %s: %w", id, err)
+	target := id
+	if targetVersion != "" {
+		target = id + "==" + targetVersion
+	}
+	args := []string{"tool", "upgrade", target}
+	if u.offline {
+		args = append(args, "--offline")
+	}
+	if err := runner.Run(ctx, exe, args, u.stdin, stdout, stderr); err != nil {
+		return fmt.Errorf("uv tool upgrade failed for %s: %w", target, err)
 	}
 	return nil
 }
+
+func (*UvManager) SupportsOfflineUpgrade() bool { return true }

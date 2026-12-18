@@ -33,16 +33,19 @@ func (m *mockUpgradeManager) IsAvailable(ctx context.Context) bool { return m.av
 func (m *mockUpgradeManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
 	return nil, nil
 }
+
 func (m *mockUpgradeManager) UpgradePackage(ctx context.Context, id string) error {
 	m.upgraded = append(m.upgraded, id)
 	return m.err
 }
+
 func (m *mockUpgradeManager) ValidateID(id string) error {
 	if strings.Contains(id, "invalid") {
 		return errors.New("invalid package id")
 	}
 	return nil
 }
+
 func (m *mockUpgradeManager) ShouldDefer(id string) bool {
 	return m.deferIDs != nil && m.deferIDs[id]
 }
@@ -543,5 +546,218 @@ func TestPlanAndExecutor_ScoopAndChocoDeferralPhase2(t *testing.T) {
 	}
 	if len(execOrder) != 4 || execOrder[2] != "scoop:main/pwsh" || execOrder[3] != "choco:microsoft-windows-terminal" {
 		t.Errorf("expected deferred packages to execute in Phase 2, got order: %v", execOrder)
+	}
+}
+
+func TestFailedManagerBlocksDependents(t *testing.T) {
+	a := &mockUpgradeManager{name: "a", err: errors.New("failed")}
+	b := &mockUpgradeManager{name: "b"}
+	r := pm.NewRegistry(a, b)
+	r.Settings = map[string]pm.ManagerSettings{"b": {After: []string{"a"}}}
+	summary := NewExecutor(r, nil, nil).Execute(t.Context(), NewPlan(r, []pm.PackageUpdate{{ManagerName: "b", Id: "two"}, {ManagerName: "a", Id: "one"}}, nil))
+	if len(b.upgraded) > 0 || len(a.upgraded) != 1 || summary.Failed != 2 {
+		t.Fatal(summary)
+	}
+}
+
+type mockBulkAndExactManager struct {
+	mockBulkUpgradeManager
+	exactCalls []string
+	installed  map[string]string
+	onUpgrade  func(id string)
+}
+
+func (m *mockBulkAndExactManager) UpgradePackage(ctx context.Context, id string) error {
+	err := m.mockBulkUpgradeManager.UpgradePackage(ctx, id)
+	if m.onUpgrade != nil {
+		m.onUpgrade(id)
+	}
+	return err
+}
+
+func (m *mockBulkAndExactManager) UpgradeTo(_ context.Context, id, v string) error {
+	m.exactCalls = append(m.exactCalls, id+"="+v)
+	if m.installed != nil {
+		m.installed[id] = v
+	}
+	return m.err
+}
+
+func (m *mockBulkAndExactManager) UpgradePackages(ctx context.Context, ids []string) error {
+	if err := m.mockBulkUpgradeManager.UpgradePackages(ctx, ids); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if m.installed != nil {
+			m.installed[id] = "2.0.0"
+		}
+	}
+	return nil
+}
+
+func (m *mockBulkAndExactManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []pm.InstalledPackage
+	for id, v := range m.installed {
+		out = append(out, pm.InstalledPackage{ID: id, Version: v, ManagerName: m.name})
+	}
+	return out, nil
+}
+
+func TestExecutor_BulkWhenUnconstrainedAndExactWhenRequired(t *testing.T) {
+	mgr := &mockBulkAndExactManager{
+		mockBulkUpgradeManager: mockBulkUpgradeManager{mockUpgradeManager: mockUpgradeManager{name: "choco", available: true}},
+		installed:              map[string]string{"a": "1.0.0", "b": "1.0.0"},
+	}
+	reg := pm.NewRegistry(mgr)
+
+	plan := NewPlan(reg, []pm.PackageUpdate{
+		{Id: "a", ManagerName: "choco", Version: "1.0.0", AvailableVersion: "2.0.0"},
+		{Id: "b", ManagerName: "choco", Version: "1.0.0", AvailableVersion: "2.0.0"},
+	}, nil)
+	summary := NewExecutor(reg, nil, nil).Execute(t.Context(), plan)
+	if summary.Succeeded != 2 || len(mgr.bulk) != 2 || len(mgr.exactCalls) != 0 {
+		t.Fatalf("expected unconstrained batch to use bulk, got summary=%+v bulk=%v exact=%v", summary, mgr.bulk, mgr.exactCalls)
+	}
+
+	// Exact requirement forces UpgradeTo
+	mgr.bulk = nil
+	mgr.exactCalls = nil
+	mgr.installed = map[string]string{"a": "1.0.0", "b": "1.0.0"}
+	exactMap, err := ResolveExactTargets(reg, plan.Targets, nil, "patch", true, false)
+	if err != nil {
+		t.Fatalf("ResolveExactTargets failed: %v", err)
+	}
+	plan.ExactTargets = exactMap
+	summary = NewExecutor(reg, nil, nil).Execute(t.Context(), plan)
+	if summary.Succeeded != 2 || len(mgr.bulk) != 0 || len(mgr.exactCalls) != 2 {
+		t.Fatalf("expected constrained batch to use UpgradeTo, got summary=%+v bulk=%v exact=%v", summary, mgr.bulk, mgr.exactCalls)
+	}
+}
+
+func TestExecutor_CancelPreservesSucceededVerification(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	lw := &mockCancelListerManager{
+		mockCancelAndIOManager: mockCancelAndIOManager{
+			mockUpgradeManager: mockUpgradeManager{name: "brew", available: true},
+		},
+		installed: map[string]string{"pkg1": "1.0.0", "pkg2": "1.0.0"},
+	}
+	lw.onUpgrade = func(id string) {
+		if id == "pkg1" {
+			lw.installed["pkg1"] = "2.0.0"
+			cancel()
+		}
+	}
+	reg := pm.NewRegistry(lw)
+	summary := NewExecutor(reg, nil, nil).Execute(ctx, &Plan{
+		Targets: []pm.PackageUpdate{
+			{Id: "pkg1", ManagerName: "brew", Version: "1.0.0", AvailableVersion: "2.0.0"},
+			{Id: "pkg2", ManagerName: "brew", Version: "1.0.0", AvailableVersion: "2.0.0"},
+		},
+	})
+	if summary.Succeeded != 1 || summary.Failed != 0 || summary.Skipped != 1 {
+		t.Fatalf("expected 1 succeeded and 1 canceled without verification failure, got %+v", summary)
+	}
+}
+
+type mockCancelListerManager struct {
+	mockCancelAndIOManager
+	installed map[string]string
+}
+
+func (m *mockCancelListerManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []pm.InstalledPackage
+	for id, v := range m.installed {
+		out = append(out, pm.InstalledPackage{ID: id, Version: v, ManagerName: m.name})
+	}
+	return out, nil
+}
+
+func TestTransitiveManagerOrderingWithMissingMiddle(t *testing.T) {
+	var order []string
+	a := &mockCancelAndIOManager{
+		mockUpgradeManager: mockUpgradeManager{name: "a", available: true},
+		onUpgrade:          func(id string) { order = append(order, "a:"+id) },
+	}
+	b := &mockCancelAndIOManager{
+		mockUpgradeManager: mockUpgradeManager{name: "b", available: true},
+	}
+	c := &mockCancelAndIOManager{
+		mockUpgradeManager: mockUpgradeManager{name: "c", available: true},
+		onUpgrade:          func(id string) { order = append(order, "c:"+id) },
+	}
+	r := pm.NewRegistry(a, b, c)
+	r.Settings = map[string]pm.ManagerSettings{
+		"c": {After: []string{"b"}},
+		"b": {After: []string{"a"}},
+	}
+	plan := NewPlan(r, []pm.PackageUpdate{
+		{ManagerName: "c", Id: "pkgC"},
+		{ManagerName: "a", Id: "pkgA"},
+	}, nil)
+	summary := NewExecutor(r, nil, nil).Execute(t.Context(), plan)
+	if summary.Succeeded != 2 || len(order) != 2 || order[0] != "a:pkgA" || order[1] != "c:pkgC" {
+		t.Fatalf("expected a before c via transitive b, got summary=%+v order=%v", summary, order)
+	}
+
+	// Failure in a blocks c even though b has no targets
+	a.err = errors.New("boom")
+	order = nil
+	summary = NewExecutor(r, nil, nil).Execute(t.Context(), plan)
+	if summary.Failed != 2 || len(order) != 1 || order[0] != "a:pkgA" {
+		t.Fatalf("expected a failure to block c transitively, got summary=%+v order=%v", summary, order)
+	}
+}
+
+type observedVersionManager struct {
+	mockBulkAndExactManager
+	actual string
+}
+
+func (m *observedVersionManager) ListInstalled(context.Context) ([]pm.InstalledPackage, error) {
+	return []pm.InstalledPackage{{ID: "sample", Version: m.actual}}, nil
+}
+
+func TestExecutorVerificationEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, expected, actual string
+		exact                  bool
+		wantError              string
+	}{
+		{"different local build", "2.0+cpu", "2.0+gpu", true, "expected 2.0+cpu"},
+		{"same local build", "2.0+cpu", "2.0+cpu", true, ""},
+		{"newer exact", "2.0", "2.1", true, "expected 2.0"},
+		{"newer unconstrained", "2.0", "2.1", false, ""},
+		{"unknown", "", "unknown", false, "cannot verify"},
+		{"blank", "", "", false, "cannot verify"},
+		{"padded unknown", "", " UNKNOWN ", false, "cannot verify"},
+		{"padded unknown preserves expected", "2.0", " UNKNOWN ", false, "cannot verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &observedVersionManager{actual: tc.actual}
+			m.name, m.available = "uv", true
+			reg := pm.NewRegistry(m)
+			plan := NewPlan(reg, []pm.PackageUpdate{{ManagerName: m.name, Id: "sample", Version: "1.0", AvailableVersion: tc.expected}}, nil)
+			plan.RequireExact = tc.exact
+			s := NewExecutor(reg, nil, nil).Execute(t.Context(), plan)
+			if tc.wantError == "" {
+				if s.Succeeded != 1 {
+					t.Fatalf("expected success: %+v", s)
+				}
+			} else {
+				if s.Failed != 1 || s.Succeeded != 0 || s.Results[0].Error == nil || !strings.Contains(s.Results[0].Error.Error(), tc.wantError) {
+					t.Fatalf("expected failure containing %q: %+v", tc.wantError, s)
+				}
+				if tc.wantError == "cannot verify" && s.Results[0].Package.AvailableVersion != tc.expected {
+					t.Fatalf("expected AvailableVersion preserved as %q on unverifiable result, got %q", tc.expected, s.Results[0].Package.AvailableVersion)
+				}
+			}
+		})
 	}
 }

@@ -3,17 +3,13 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
 	"crypto/sha256"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"math/big"
 	"net/http"
 	"os"
 	"os/exec"
@@ -24,22 +20,106 @@ import (
 	"time"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
+	"github.com/karan-banwasi/patchwork/internal/disk"
+	"github.com/karan-banwasi/patchwork/internal/filelock"
 	"github.com/karan-banwasi/patchwork/internal/httputil"
+	"github.com/karan-banwasi/patchwork/internal/selfupdate"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
 	ver "github.com/karan-banwasi/patchwork/internal/version"
 	"github.com/spf13/cobra"
 )
 
 const (
-	githubRepo         = "karan-banwasi/Patchwork"
-	defaultGitHubAPI   = "https://api.github.com"
-	maxManifestSize    = 1 << 20 // 1 MiB
-	metadataTimeout    = 30 * time.Second
-	binaryDownloadTime = 10 * time.Minute
+	githubRepo             = "karan-banwasi/Patchwork"
+	defaultGitHubAPI       = "https://api.github.com"
+	maxManifestSize        = 1 << 20 // 1 MiB
+	metadataTimeout        = 30 * time.Second
+	binaryDownloadTime     = 10 * time.Minute
+	selfUpdateBackupPrefix = ".pw-selfupdate-backup-"
+	selfUpdateBackupMarker = ".patchwork-replaced"
 
 	channelStable     = "stable"
 	channelPrerelease = "prerelease"
 )
+
+func selfUpdateLockPath(exePath string) (string, error) {
+	cleaned := filepath.Clean(exePath)
+	sum := sha256.Sum256([]byte(cleaned))
+	var base string
+	if p := config.CachePath(); p != "" {
+		base = filepath.Dir(p)
+	} else if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		base = filepath.Join(cacheDir, "patchwork")
+	} else {
+		return "", errors.New("private cache directory unavailable")
+	}
+	return filepath.Join(base, "locks", fmt.Sprintf("selfupdate-%x", sum[:8])), nil
+}
+
+func replaceWindowsBinary(exePath, tmpPath string, rename func(string, string) error) error {
+	exeDir := filepath.Dir(exePath)
+	cleanupStaleWindowsBackups(exeDir)
+	backupDir, err := os.MkdirTemp(exeDir, selfUpdateBackupPrefix+"*")
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	oldPath := filepath.Join(backupDir, "pw.exe")
+
+	if err := rename(exePath, oldPath); err != nil {
+		_ = os.Remove(backupDir)
+		_ = os.Remove(tmpPath)
+		if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
+			return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
+		}
+		return fmt.Errorf("failed to move running binary: %w", err)
+	}
+
+	if err := rename(tmpPath, exePath); err != nil {
+		_ = os.Remove(tmpPath)
+		if restoreErr := rename(oldPath, exePath); restoreErr != nil {
+			return fmt.Errorf("replacement failed (%w), recover original from %s: %w", err, oldPath, restoreErr)
+		}
+		_ = os.Remove(backupDir)
+		return fmt.Errorf("failed to replace binary with new version: %w", err)
+	}
+
+	// Best-effort cleanup of .old binary (on Windows this may remain until next update)
+	if rmErr := os.Remove(oldPath); rmErr == nil || os.IsNotExist(rmErr) {
+		_ = os.Remove(backupDir)
+	} else {
+		// Only completed replacements are safe to collect. Older markers
+		// were written before replacement and may identify a recovery copy.
+		_ = os.WriteFile(filepath.Join(backupDir, selfUpdateBackupMarker), []byte("pw"), 0600)
+	}
+	return nil
+}
+
+func cleanupStaleWindowsBackups(exeDir string) {
+	entries, err := os.ReadDir(exeDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if !strings.HasPrefix(entry.Name(), selfUpdateBackupPrefix) {
+			continue
+		}
+		dirPath := filepath.Join(exeDir, entry.Name())
+		markerPath := filepath.Join(dirPath, selfUpdateBackupMarker)
+		if _, err := os.Lstat(markerPath); err != nil {
+			continue
+		}
+		oldPath := filepath.Join(dirPath, "pw.exe")
+		if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+			continue
+		}
+		_ = os.Remove(markerPath)
+		_ = os.Remove(dirPath)
+	}
+}
 
 var (
 	selfUpdateAPIBaseURL = defaultGitHubAPI
@@ -85,48 +165,6 @@ type ghAttestationsResponse struct {
 	Attestations []struct {
 		Bundle json.RawMessage `json:"bundle"`
 	} `json:"attestations"`
-}
-
-type sigstoreBundle struct {
-	MediaType            string                 `json:"mediaType"`
-	VerificationMaterial *bundleVerificationMat `json:"verificationMaterial"`
-	DSSEEnvelope         *dsseEnvelope          `json:"dsseEnvelope"`
-}
-
-type bundleVerificationMat struct {
-	Certificate          *bundleCert       `json:"certificate"`
-	X509CertificateChain *bundleCertChain  `json:"x509CertificateChain"`
-	TlogEntries          []bundleTlogEntry `json:"tlogEntries"`
-}
-
-type bundleCert struct {
-	RawBytes string `json:"rawBytes"`
-}
-
-type bundleCertChain struct {
-	Certificates []bundleCert `json:"certificates"`
-}
-
-type dsseEnvelope struct {
-	Payload     string          `json:"payload"`
-	PayloadType string          `json:"payloadType"`
-	Signatures  []dsseSignature `json:"signatures"`
-}
-
-type dsseSignature struct {
-	KeyID string `json:"keyid"`
-	Sig   string `json:"sig"`
-}
-
-type inTotoStatement struct {
-	Type          string          `json:"_type"`
-	Subject       []inTotoSubject `json:"subject"`
-	PredicateType string          `json:"predicateType"`
-}
-
-type inTotoSubject struct {
-	Name   string            `json:"name"`
-	Digest map[string]string `json:"digest"`
 }
 
 // isNewerVersion compares two semantic version tags (e.g. "v1.0.5" vs "v1.0.4").
@@ -290,183 +328,9 @@ func downloadAssetBytes(ctx context.Context, client *http.Client, asset *ghAsset
 	return bodyBytes, nil
 }
 
-// cleanupStaleUpdateFiles removes leftover temporary binaries from interrupted self-updates.
-func cleanupStaleUpdateFiles(exeDir, exePath string) {
-	_ = os.Remove(exePath + ".old")
-	matches, err := filepath.Glob(filepath.Join(exeDir, "pw-update-*"))
-	if err != nil {
-		return
-	}
-	for _, m := range matches {
-		_ = os.Remove(m)
-	}
-}
+// Tests replace the verifier with one anchored to their ephemeral trust root.
+var verifyAttestationBundle = selfupdate.VerifyBundle
 
-func verifyAttestationBundle(bundleRaw []byte, repo, pinnedWorkflow, actualSHA string) error {
-	var bundle sigstoreBundle
-	if err := json.Unmarshal(bundleRaw, &bundle); err != nil {
-		return fmt.Errorf("failed to parse sigstore bundle: %w", err)
-	}
-
-	var certBytes []byte
-	var extraCerts []*x509.Certificate
-	if bundle.VerificationMaterial != nil {
-		if bundle.VerificationMaterial.Certificate != nil && bundle.VerificationMaterial.Certificate.RawBytes != "" {
-			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.Certificate.RawBytes)
-			if err == nil {
-				certBytes = b
-			}
-		} else if bundle.VerificationMaterial.X509CertificateChain != nil && len(bundle.VerificationMaterial.X509CertificateChain.Certificates) > 0 {
-			b, err := base64.StdEncoding.DecodeString(bundle.VerificationMaterial.X509CertificateChain.Certificates[0].RawBytes)
-			if err == nil {
-				certBytes = b
-			}
-			for _, extra := range bundle.VerificationMaterial.X509CertificateChain.Certificates[1:] {
-				if eb, err := base64.StdEncoding.DecodeString(extra.RawBytes); err == nil {
-					if ec, err := x509.ParseCertificate(eb); err == nil {
-						extraCerts = append(extraCerts, ec)
-					}
-				}
-			}
-		}
-	}
-	if len(certBytes) == 0 {
-		return errors.New("missing certificate in attestation verification material")
-	}
-
-	cert, err := x509.ParseCertificate(certBytes)
-	if err != nil {
-		return fmt.Errorf("failed to parse certificate: %w", err)
-	}
-
-	// Verify signer workflow identity strictly in certificate Subject Alternative Name (SAN) URIs.
-	// In Sigstore Fulcio certificates for GitHub Actions provenance, the SAN URI format is:
-	// https://github.com/<owner>/<repo>/<workflow_path>@<ref>
-	// We strictly anchor the scheme, host, and workflow path before any '@' ref delimiter.
-	cleanedPinnedWorkflow := strings.Trim(pinnedWorkflow, "/")
-	expectedURI := "https://github.com/" + cleanedPinnedWorkflow
-	expectedPath := "/" + cleanedPinnedWorkflow
-
-	workflowMatched := false
-	for _, u := range cert.URIs {
-		if u == nil {
-			continue
-		}
-		if u.Scheme != "https" || !strings.EqualFold(u.Host, "github.com") {
-			continue
-		}
-		if u.User != nil || u.Port() != "" || u.RawQuery != "" || u.Fragment != "" {
-			continue
-		}
-
-		raw := u.String()
-		if idx := strings.Index(raw, "@"); idx != -1 {
-			if idx == len(raw)-1 {
-				continue
-			}
-			raw = raw[:idx]
-		}
-
-		path := u.Path
-		if idx := strings.Index(path, "@"); idx != -1 {
-			path = path[:idx]
-		}
-
-		if raw == expectedURI && path == expectedPath {
-			workflowMatched = true
-			break
-		}
-	}
-	if !workflowMatched {
-		return fmt.Errorf("signing certificate does not match expected signer workflow %q", pinnedWorkflow)
-	}
-
-	pubKey, ok := cert.PublicKey.(*ecdsa.PublicKey)
-	if !ok {
-		return fmt.Errorf("unsupported public key type in certificate: %T", cert.PublicKey)
-	}
-
-	if bundle.DSSEEnvelope == nil || len(bundle.DSSEEnvelope.Signatures) == 0 {
-		return errors.New("missing DSSE envelope or signatures in bundle")
-	}
-	if bundle.DSSEEnvelope.PayloadType != "application/vnd.in-toto+json" {
-		return fmt.Errorf("unexpected DSSE payloadType %q", bundle.DSSEEnvelope.PayloadType)
-	}
-
-	payloadBytes, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Payload)
-	if err != nil {
-		return fmt.Errorf("failed to decode DSSE payload: %w", err)
-	}
-	sigBytes, err := base64.StdEncoding.DecodeString(bundle.DSSEEnvelope.Signatures[0].Sig)
-	if err != nil {
-		return fmt.Errorf("failed to decode DSSE signature: %w", err)
-	}
-
-	pae := []byte(fmt.Sprintf("DSSEv1 %d %s %d ", len(bundle.DSSEEnvelope.PayloadType), bundle.DSSEEnvelope.PayloadType, len(payloadBytes)))
-	pae = append(pae, payloadBytes...)
-	paeHash := sha256.Sum256(pae)
-
-	verifiedSig := ecdsa.VerifyASN1(pubKey, paeHash[:], sigBytes)
-	if !verifiedSig && len(sigBytes) == 64 {
-		r := new(big.Int).SetBytes(sigBytes[:32])
-		s := new(big.Int).SetBytes(sigBytes[32:])
-		verifiedSig = ecdsa.Verify(pubKey, paeHash[:], r, s)
-	}
-	if !verifiedSig {
-		return errors.New("cryptographic signature verification failed")
-	}
-
-	trust, err := activeAttestationTrustRoot()
-	if err != nil {
-		return fmt.Errorf("failed to load attestation trust root: %w", err)
-	}
-
-	integratedAt, err := verifyTlogEntries(bundle.VerificationMaterial.TlogEntries, trust, certBytes, payloadBytes, sigBytes)
-	if err != nil {
-		return err
-	}
-
-	intermediates := trust.buildIntermediatesPool(extraCerts)
-	if _, err := cert.Verify(x509.VerifyOptions{
-		Roots:         trust.fulcioRoots,
-		Intermediates: intermediates,
-		CurrentTime:   integratedAt,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
-	}); err != nil {
-		return fmt.Errorf("signing certificate chain verification failed: %w", err)
-	}
-
-	if err := verifyFulcioExtensions(cert, repo); err != nil {
-		return err
-	}
-
-	var stmt inTotoStatement
-	if err := json.Unmarshal(payloadBytes, &stmt); err != nil {
-		return fmt.Errorf("failed to parse in-toto statement: %w", err)
-	}
-	if stmt.Type != "https://in-toto.io/Statement/v1" && stmt.Type != "https://in-toto.io/Statement/v0.1" {
-		return fmt.Errorf("unexpected in-toto statement type %q", stmt.Type)
-	}
-	if stmt.PredicateType != "https://slsa.dev/provenance/v1" && stmt.PredicateType != "https://slsa.dev/provenance/v0.2" {
-		return fmt.Errorf("unexpected attestation predicateType %q", stmt.PredicateType)
-	}
-
-	digestMatched := false
-	for _, subj := range stmt.Subject {
-		if strings.EqualFold(subj.Digest["sha256"], actualSHA) {
-			digestMatched = true
-			break
-		}
-	}
-	if !digestMatched {
-		return fmt.Errorf("attestation statement subject digests do not match binary sha256 %s", actualSHA)
-	}
-
-	return nil
-}
-
-// verifyAttestationGate verifies build provenance of the downloaded binary.
-// Verification fails closed: any mismatch or missing attestation blocks the update unless skipped explicitly.
 func verifyAttestationGate(ctx context.Context, client *http.Client, apiBaseURL, repo, filePath, actualSHA string, token string) error {
 	pinnedWorkflow := fmt.Sprintf("%s/.github/workflows/release.yml", repo)
 
@@ -687,8 +551,6 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 		}
 
 		exeDir = filepath.Dir(exePath)
-		cleanupStaleUpdateFiles(exeDir, exePath)
-
 		assetName, err = resolveBinaryAsset(goos, goarch)
 		if err != nil {
 			return err
@@ -745,6 +607,16 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 		fmt.Fprintf(out, "Patchwork is already up to date (%s).\n", currentVersion)
 		return nil
 	}
+
+	lockPath, err := selfUpdateLockPath(exePath)
+	if err != nil {
+		return fmt.Errorf("cannot lock executable for update: %w", err)
+	}
+	unlock, err := filelock.Acquire(ctx, lockPath)
+	if err != nil {
+		return fmt.Errorf("cannot lock executable for update: %w", err)
+	}
+	defer unlock()
 
 	var targetAsset *ghAsset
 	var sha256SumsAsset *ghAsset
@@ -847,6 +719,14 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 		return fmt.Errorf("asset download returned status %d", respDL.StatusCode)
 	}
 
+	if respDL.ContentLength > selfupdate.MaxBinarySize {
+		return fmt.Errorf("update exceeds 256 MiB")
+	}
+	if respDL.ContentLength > 0 {
+		if err := disk.Require(exeDir, uint64(respDL.ContentLength)); err != nil {
+			return err
+		}
+	}
 	tempPattern := "pw-update-*"
 	if goos == "windows" {
 		tempPattern = "pw-update-*.exe"
@@ -861,15 +741,11 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 	}
 	tmpPath := tmpFile.Name()
 
-	hasher := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmpFile, hasher), respDL.Body); err != nil {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmpPath)
-		return fmt.Errorf("failed to write downloaded binary: %w", err)
+	defer os.Remove(tmpPath)
+	actualSHA, err := selfupdate.Stage(tmpFile, respDL.Body)
+	if err != nil {
+		return fmt.Errorf("stage downloaded binary: %w", err)
 	}
-	_ = tmpFile.Close()
-
-	actualSHA := strings.ToUpper(hex.EncodeToString(hasher.Sum(nil)))
 	if !strings.EqualFold(actualSHA, expectedSHA) {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("SHA256 checksum mismatch for %s: expected %s, got %s", assetName, expectedSHA, actualSHA)
@@ -891,29 +767,14 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 		fmt.Fprintln(warnOut, "Warning: Skipping build provenance attestation verification (--skip-attestation).")
 	}
 
-	_ = os.Chmod(tmpPath, 0755) //nolint:gosec // G302: self-updated binary must be executable
+	if err := os.Chmod(tmpPath, 0755); err != nil { //nolint:gosec // Verified executable must run for all users.
+		return fmt.Errorf("set executable permissions: %w", err)
+	}
 
 	if goos == "windows" {
-		oldPath := exePath + ".old"
-		_ = os.Remove(oldPath)
-
-		if err := os.Rename(exePath, oldPath); err != nil {
-			_ = os.Remove(tmpPath)
-			if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
-				return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
-			}
-			return fmt.Errorf("failed to move running binary: %w", err)
+		if err := replaceWindowsBinary(exePath, tmpPath, os.Rename); err != nil {
+			return err
 		}
-
-		if err := os.Rename(tmpPath, exePath); err != nil {
-			// Rollback
-			_ = os.Rename(oldPath, exePath)
-			_ = os.Remove(tmpPath)
-			return fmt.Errorf("failed to replace binary with new version: %w", err)
-		}
-
-		// Best-effort cleanup of .old binary (on Windows this may remain until next update)
-		_ = os.Remove(oldPath)
 	} else {
 		if err := os.Rename(tmpPath, exePath); err != nil {
 			_ = os.Remove(tmpPath)

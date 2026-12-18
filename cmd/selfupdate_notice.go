@@ -44,12 +44,15 @@ func SelfUpdateCachePath() string {
 	if custom := strings.TrimSpace(os.Getenv("PATCHWORK_SELFUPDATE_CACHE")); custom != "" {
 		return custom
 	}
+	if config.CachePath() == "" {
+		return ""
+	}
 	return filepath.Join(filepath.Dir(config.CachePath()), "selfupdate-cache.json")
 }
 
 func isEnvTruthy(name string) bool {
 	v := strings.TrimSpace(os.Getenv(name))
-	return v == "1" || strings.EqualFold(v, "true")
+	return v == "1" || strings.EqualFold(v, "true") || strings.EqualFold(v, "yes") || strings.EqualFold(v, "on")
 }
 
 func loadSelfUpdateCache(channel string) (*SelfUpdateCache, bool) {
@@ -106,12 +109,12 @@ func shouldSuppressUpdateNotice(cmd *cobra.Command) bool {
 	if isEnvTruthy("PATCHWORK_OFFLINE") || isEnvTruthy("PATCHWORK_NO_UPDATE_CHECK") || isEnvTruthy("DO_NOT_TRACK") || isEnvTruthy("CI") {
 		return true
 	}
-	if isBoolFlagSet(cmd, "json") || isBoolFlagSet(cmd, "quiet") || isBoolFlagSet(cmd, "offline") || isBoolFlagSet(cmd, "bar") {
+	if isBoolFlagSet(cmd, "review") || isBoolFlagSet(cmd, "json") || isBoolFlagSet(cmd, "quiet") || isBoolFlagSet(cmd, "offline") || isBoolFlagSet(cmd, "bar") {
 		return true
 	}
 	for cur := cmd; cur != nil && cur.Parent() != nil; cur = cur.Parent() {
 		switch cur.Name() {
-		case "self-update", "update", "completion", "version", "help":
+		case "plan", "self-update", "update", "completion", "version", "help":
 			return true
 		case "list":
 			if cur.Parent() != nil && cur.Parent().Name() == "config" {

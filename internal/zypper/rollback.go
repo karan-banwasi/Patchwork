@@ -41,8 +41,13 @@ func (z *ZypperManager) RollbackPackage(ctx context.Context, id, targetVersion s
 		stderr = io.Discard
 	}
 
-	runExe, runArgs := pm.WrapSudo(exe, []string{"--non-interactive", "install", "--oldpackage", id + "=" + targetVersion})
-	if err := runner.Run(ctx, runExe, runArgs, z.stdin, stdout, stderr); err != nil {
+	args := []string{"--non-interactive"}
+	if z.offline {
+		args = append(args, "--no-refresh")
+	}
+	args = append(args, "install", "--oldpackage", id+"="+targetVersion)
+	runExe, runArgs := pm.WrapSudo(exe, args)
+	if err := runner.Run(ctx, runExe, runArgs, z.stdin, stdout, stderr); err != nil && !zypperIsSuccessExitCode(err) {
 		return fmt.Errorf("zypper rollback failed for %s=%s: %w", id, targetVersion, err)
 	}
 	return nil

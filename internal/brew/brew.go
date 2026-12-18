@@ -24,6 +24,7 @@ var (
 	_ pm.BulkUpgrader         = (*BrewManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*BrewManager)(nil)
 	_ pm.OfflineConfigurable  = (*BrewManager)(nil)
+	_ pm.NetworkDependent     = (*BrewManager)(nil)
 	_ pm.IOConfigurable       = (*BrewManager)(nil)
 )
 
@@ -57,6 +58,7 @@ func (b *BrewManager) Aliases() []string {
 	return []string{"homebrew"}
 }
 
+func (*BrewManager) RequiresNetwork() bool { return true }
 func (b *BrewManager) SetOffline(offline bool) {
 	b.offline = offline
 }

@@ -105,7 +105,12 @@ func (a *AptManager) InstallPackage(ctx context.Context, id, version string) err
 	if version != "" {
 		target = id + "=" + version
 	}
-	runExe, runArgs := pm.WrapSudo(exe, []string{"install", "-y", target})
+	args := []string{"install", "-y"}
+	if a.offline {
+		args = append(args, "--no-download")
+	}
+	args = append(args, target)
+	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, a.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("apt install failed for %s: %w", id, err)
 	}

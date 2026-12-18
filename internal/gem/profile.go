@@ -151,3 +151,10 @@ func (g *GemManager) InstallPackage(ctx context.Context, id, version string) err
 	}
 	return nil
 }
+
+func (m *GemManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return m.InstallPackage(ctx, id, v)
+}

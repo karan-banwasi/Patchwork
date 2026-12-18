@@ -19,6 +19,7 @@ var (
 	_ pm.Locator              = (*PSResourceManager)(nil)
 	_ pm.BulkUpgrader         = (*PSResourceManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*PSResourceManager)(nil)
+	_ pm.VersionedUpgrader    = (*PSResourceManager)(nil)
 	_ pm.OfflineConfigurable  = (*PSResourceManager)(nil)
 	_ pm.NetworkDependent     = (*PSResourceManager)(nil)
 	_ pm.OptionsConfigurable  = (*PSResourceManager)(nil)
@@ -288,6 +289,54 @@ func (p *PSResourceManager) UpgradePackage(ctx context.Context, id string) error
 	return nil
 }
 
+// UpgradeTo updates a PowerShell module to an exact target version via Update-PSResource.
+func (p *PSResourceManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := p.ValidateID(id); err != nil {
+		return err
+	}
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	exe, err := p.resolveExe()
+	if err != nil {
+		return err
+	}
+
+	preFlag := ""
+	if strings.Contains(v, "-") {
+		preFlag = " -Prerelease"
+	}
+	trustFlag := ""
+	if p.TrustRepository {
+		trustFlag = " -TrustRepository"
+	}
+	scriptBlock := fmt.Sprintf("& { param([string]$n, [string]$v) $ErrorActionPreference = 'Stop'; try { Update-PSResource -Name $n -Version $v%s%s -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }", preFlag, trustFlag)
+
+	runner := p.runner
+	if runner == nil {
+		runner = pm.ExecRunner{}
+	}
+	stdout := p.stdout
+	if stdout == nil {
+		stdout = io.Discard
+	}
+	stderr := p.stderr
+	if stderr == nil {
+		stderr = io.Discard
+	}
+
+	var stderrBuf bytes.Buffer
+	args := []string{"-NoProfile", "-NonInteractive", "-Command", scriptBlock, id, v}
+	if err := runner.Run(ctx, exe, args, p.stdin, stdout, io.MultiWriter(stderr, &stderrBuf)); err != nil {
+		errText := strings.TrimSpace(stderrBuf.String())
+		if !p.TrustRepository && (strings.Contains(strings.ToLower(errText), "untrusted") || strings.Contains(strings.ToLower(errText), "trust")) {
+			return fmt.Errorf("psresource update failed for %s (repository is not trusted; run Set-PSResourceRepository -Trusted or pass --trust-repository): %w", id, err)
+		}
+		return fmt.Errorf("psresource update failed for %s: %w", id, err)
+	}
+	return nil
+}
+
 // UpgradePackages upgrades one or more PowerShell modules in a single Update-PSResource invocation.
 func (p *PSResourceManager) UpgradePackages(ctx context.Context, ids []string) error {
 	if len(ids) == 0 {
@@ -306,9 +355,9 @@ func (p *PSResourceManager) UpgradePackages(ctx context.Context, ids []string) e
 		return err
 	}
 
-	scriptBlock := "& { Update-PSResource -Name ([string[]]$args) -Confirm:$false }"
+	scriptBlock := "& { $ErrorActionPreference = 'Stop'; try { Update-PSResource -Name ([string[]]$args) -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	if p.TrustRepository {
-		scriptBlock = "& { Update-PSResource -Name ([string[]]$args) -TrustRepository -Confirm:$false }"
+		scriptBlock = "& { $ErrorActionPreference = 'Stop'; try { Update-PSResource -Name ([string[]]$args) -TrustRepository -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }"
 	}
 
 	runner := p.runner

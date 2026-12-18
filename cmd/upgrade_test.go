@@ -372,10 +372,12 @@ func (m *mockUpgradeManager) IsAvailable(ctx context.Context) bool { return true
 func (m *mockUpgradeManager) GetAvailableUpdates(ctx context.Context) ([]pm.PackageUpdate, error) {
 	return m.updates, nil
 }
+
 func (m *mockUpgradeManager) UpgradePackage(ctx context.Context, id string) error {
 	m.upgradedIDs = append(m.upgradedIDs, id)
 	return nil
 }
+
 func (m *mockUpgradeManager) ValidateID(id string) error { return nil }
 func (m *mockUpgradeManager) ShouldDefer(id string) bool {
 	lower := strings.ToLower(id)
@@ -521,6 +523,12 @@ func TestUpgradeCmd_YesBypassesSelector(t *testing.T) {
 	}
 }
 
+type versionedTestManager struct{ *mockUpgradeManager }
+
+func (m versionedTestManager) UpgradeTo(ctx context.Context, id, v string) error {
+	return m.UpgradePackage(ctx, id)
+}
+
 func TestUpgradeCmd_PoliciesChangelogAndConcurrency(t *testing.T) {
 	tmpCfg := filepath.Join(t.TempDir(), "config.json")
 	t.Setenv("PATCHWORK_CONFIG", tmpCfg)
@@ -549,7 +557,7 @@ func TestUpgradeCmd_PoliciesChangelogAndConcurrency(t *testing.T) {
 			{Id: "ripgrep", Name: "ripgrep", Version: "14.0.0", AvailableVersion: "14.0.1", ManagerName: "cargo"}, // patch -> allowed
 		},
 	}
-	registryOverride = pm.NewRegistry(npmMgr, cargoMgr)
+	registryOverride = pm.NewRegistry(versionedTestManager{npmMgr}, versionedTestManager{cargoMgr})
 	t.Cleanup(func() { registryOverride = nil })
 
 	// 1. Dry-run with --yes, --changelog, and config defaults

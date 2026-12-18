@@ -108,6 +108,8 @@ verify_attestation() {
     skip_attest="${3:-0}"
     require_attest="${4:-0}"
     has_gh="${5:-0}"
+    bin_url="${6:-${BIN_URL:-}}"
+    auth_header="${7:-${AUTH_HEADER:-}}"
 
     if [ "$skip_attest" -eq 1 ]; then
         log_warning "Skipping build provenance attestation verification (--skip-attestation)."
@@ -119,7 +121,41 @@ verify_attestation() {
             log_error "Attestation verification required (--require-attestation), but GitHub CLI ('gh') is not installed or available on PATH."
             return 1
         fi
-        log_info "GitHub CLI ('gh') not found; skipping provenance attestation verification."
+        if ! command -v cosign >/dev/null 2>&1 || [ -z "$bin_url" ]; then
+            log_error "Install gh or cosign to verify the release. --skip-attestation explicitly disables provenance verification."
+            return 1
+        fi
+        bundle_url="$bin_url.sigstore.json"
+        case "$bundle_url" in
+            https://*) ;;
+            *)
+                log_error "Refusing non-HTTPS signature bundle URL: $bundle_url"
+                return 1
+                ;;
+        esac
+        bundle="$file_path.sigstore.json"
+        if command -v curl >/dev/null 2>&1; then
+            if ! curl --proto '=https' --tlsv1.2 -fsSL ${auth_header:+-H "$auth_header"} "$bundle_url" -o "$bundle"; then
+                rm -f "$bundle"
+                return 1
+            fi
+        elif command -v wget >/dev/null 2>&1; then
+            if ! wget -qO "$bundle" ${auth_header:+--header="$auth_header"} "$bundle_url"; then
+                rm -f "$bundle"
+                return 1
+            fi
+        else
+            log_error "Neither curl nor wget is available to download release signature bundle."
+            return 1
+        fi
+        repo_re=$(printf '%s' "$repo_name" | sed 's/\./[.]/g')
+        if ! cosign verify-blob --bundle "$bundle" \
+            --certificate-identity-regexp "^https://github[.]com/(?i:$repo_re)/[.]github/workflows/release[.]yml@(refs/heads/main|refs/tags/v.*)$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file_path"; then
+            rm -f "$bundle"
+            return 1
+        fi
+        rm -f "$bundle"
         return 0
     fi
 
@@ -240,6 +276,22 @@ if [ "$SKIP_ATTESTATION" -eq 1 ] && [ "$REQUIRE_ATTESTATION" -eq 1 ]; then
     exit 1
 fi
 
+HAS_GH=0
+if command -v gh >/dev/null 2>&1; then
+    HAS_GH=1
+fi
+
+if [ "$SKIP_ATTESTATION" -eq 0 ]; then
+    if [ "$REQUIRE_ATTESTATION" -eq 1 ] && [ "$HAS_GH" -eq 0 ]; then
+        log_error "Attestation verification required (--require-attestation), but GitHub CLI ('gh') is not installed or available on PATH."
+        exit 1
+    fi
+    if [ "$HAS_GH" -eq 0 ] && ! command -v cosign >/dev/null 2>&1; then
+        log_error "Install gh or cosign to verify the release. --skip-attestation explicitly disables provenance verification."
+        exit 1
+    fi
+fi
+
 # Detect Operating System
 if ! OS=$(detect_os); then
     log_error "Unsupported operating system: $(uname -s). Patchwork install.sh supports macOS and Linux."
@@ -278,10 +330,8 @@ trap cleanup EXIT INT TERM
 log_info "Installing Patchwork (pw) for ${OS}/${ARCH} into ${INSTALL_DIR}..."
 
 DOWNLOADED=0
-HAS_GH=0
-if command -v gh >/dev/null 2>&1; then
-    HAS_GH=1
-fi
+BIN_URL=""
+AUTH_HEADER=""
 
 if [ "$HAS_GH" -eq 1 ]; then
     log_info "Attempting download of latest release via GitHub CLI..."
@@ -348,7 +398,7 @@ fi
 log_success "Verified SHA-256 checksum ($EXPECTED_SHA)."
 
 # Verify Attestation
-if ! verify_attestation "$TMP_DIR/$ASSET_NAME" "$REPO" "$SKIP_ATTESTATION" "$REQUIRE_ATTESTATION" "$HAS_GH"; then
+if ! verify_attestation "$TMP_DIR/$ASSET_NAME" "$REPO" "$SKIP_ATTESTATION" "$REQUIRE_ATTESTATION" "$HAS_GH" "$BIN_URL" "$AUTH_HEADER"; then
     exit 1
 fi
 

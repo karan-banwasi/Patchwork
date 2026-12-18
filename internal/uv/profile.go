@@ -39,7 +39,11 @@ func (u *UvManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, e
 	}
 
 	var stdout, stderr bytes.Buffer
-	if err := runner.Run(ctx, exe, []string{"tool", "list"}, nil, &stdout, &stderr); err != nil {
+	args := []string{"tool", "list"}
+	if u.offline {
+		args = append(args, "--offline")
+	}
+	if err := runner.Run(ctx, exe, args, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg != "" {
 			return nil, fmt.Errorf("uv tool list failed: %w (%s)", err, errMsg)
@@ -93,7 +97,11 @@ func (u *UvManager) InstallPackage(ctx context.Context, id, version string) erro
 	if version != "" {
 		target = id + "==" + version
 	}
-	if err := runner.Run(ctx, exe, []string{"tool", "install", target}, u.stdin, stdout, stderr); err != nil {
+	args := []string{"tool", "install", target}
+	if u.offline {
+		args = append(args, "--offline")
+	}
+	if err := runner.Run(ctx, exe, args, u.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("uv tool install failed for %s: %w", id, err)
 	}
 	return nil

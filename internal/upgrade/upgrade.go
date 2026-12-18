@@ -110,8 +110,22 @@ func (s Summary) Render(out io.Writer) {
 
 // Plan encapsulates an ordered sequence of targets and any skipped packages.
 type Plan struct {
-	Targets []pm.PackageUpdate
-	Skipped []Result
+	Targets      []pm.PackageUpdate
+	Skipped      []Result
+	RequireExact bool
+	ExactTargets map[string]bool
+}
+
+func exactTargetKey(p pm.PackageUpdate) string {
+	return strings.ToLower(strings.TrimSpace(p.ManagerName)) + ":" + strings.ToLower(strings.TrimSpace(p.Id))
+}
+
+// RequiresExact reports whether pkg must be upgraded to its exact approved AvailableVersion.
+func (p *Plan) RequiresExact(pkg pm.PackageUpdate) bool {
+	if p == nil {
+		return false
+	}
+	return p.RequireExact || p.ExactTargets[exactTargetKey(pkg)]
 }
 
 // NewPlan constructs an upgrade Plan with targets ordered according to registry deferral rules.
@@ -289,11 +303,16 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 
 	targetResults := make([]Result, len(plan.Targets))
 
+	phase1Groups, serial := orderGroups(phase1Groups, e.Registry)
+	phase2Groups, _ = orderGroups(phase2Groups, e.Registry)
 	// Phase 1: Non-deferred managers
 	if len(phase1Groups) > 0 {
-		if e.Concurrency == 1 || len(phase1Groups) == 1 {
+		if serial || e.Concurrency == 1 || len(phase1Groups) == 1 {
 			for _, g := range phase1Groups {
-				e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults)
+				if dependencyFailed(g, e.Registry, targetResults) {
+					continue
+				}
+				e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults, plan)
 			}
 		} else {
 			limit := len(phase1Groups)
@@ -323,7 +342,7 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 
 					var outBuf, errBuf bytes.Buffer
 					// Parallel buffered groups must not share interactive stdin while prompts are buffered.
-					e.executeManagerGroup(ctx, grp.items, nil, &outBuf, &errBuf, stdout, stderr, targetResults)
+					e.executeManagerGroup(ctx, grp.items, nil, &outBuf, &errBuf, stdout, stderr, targetResults, plan)
 
 					ioMu.Lock()
 					defer ioMu.Unlock()
@@ -341,11 +360,14 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 
 	// Phase 2: Deferred packages run sequentially after all non-deferred managers finish
 	for _, g := range phase2Groups {
+		if dependencyFailed(g, e.Registry, targetResults) {
+			continue
+		}
 		if ctx.Err() != nil {
 			markGroupCanceled(g.items, ctx.Err(), targetResults)
 			continue
 		}
-		e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults)
+		e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults, plan)
 	}
 
 	results = append(results, targetResults...)
@@ -374,7 +396,19 @@ func (e *Executor) executeManagerGroup(
 	restoreOut io.Writer,
 	restoreErr io.Writer,
 	targetResults []Result,
+	plan *Plan,
 ) {
+	if len(items) > 0 && e.Registry != nil {
+		m, _ := e.Registry.GetManager(items[0].pkg.ManagerName)
+		_, isLister := m.(pm.Lister)
+		_, isVerifier := m.(pm.VerificationInventory)
+		if (isLister || isVerifier) && (!e.Registry.Offline || pm.CanUpgradeOffline(m)) {
+			defer e.verifyGroup(ctx, m, items, targetResults, errOut, plan)
+			ctx = pm.WithBulkInventory(ctx, func(c context.Context) (map[string]string, error) {
+				return VerifyInventory(c, e.Registry, m, groupPackageList(items))
+			}, groupVersions(items))
+		}
+	}
 	for i := 0; i < len(items); i++ {
 		if ctx.Err() != nil {
 			markGroupCanceled(items[i:], ctx.Err(), targetResults)
@@ -398,6 +432,12 @@ func (e *Executor) executeManagerGroup(
 			continue
 		}
 
+		if e.Registry.Offline && !pm.CanUpgradeOffline(mgr) {
+			err := fmt.Errorf("%s does not support offline upgrades", mgr.Name())
+			fmt.Fprintln(errOut, err)
+			targetResults[item.origIdx] = Result{Package: pkg, Status: StatusFailed, Error: err}
+			continue
+		}
 		if ioCfg, ok := mgr.(pm.IOConfigurable); ok {
 			ioCfg.SetIO(stdin, out, errOut)
 		}
@@ -414,12 +454,16 @@ func (e *Executor) executeManagerGroup(
 
 		detailed, isDetailed := mgr.(pm.DetailedBulkUpgrader)
 		bulk, isBulk := mgr.(pm.BulkUpgrader)
-		if isDetailed || isBulk {
+		exact, versioned := mgr.(pm.VersionedUpgrader)
+		if !plan.RequiresExact(pkg) && (isDetailed || isBulk) {
 			var batchItems []indexedTarget
 			var batchIDs []string
 			j := i
 			for ; j < len(items); j++ {
 				if vErr := mgr.ValidateID(items[j].pkg.Id); vErr != nil {
+					break
+				}
+				if plan.RequiresExact(items[j].pkg) {
 					break
 				}
 				batchItems = append(batchItems, items[j])
@@ -449,7 +493,7 @@ func (e *Executor) executeManagerGroup(
 						for _, bi := range batchItems {
 							br, found := resMap[strings.ToLower(bi.pkg.Id)]
 							if found && br.Succeeded {
-								fmt.Fprintf(out, "Successfully upgraded %s\n", bi.pkg.Id)
+								fmt.Fprintf(out, "Upgrade command completed for %s\n", bi.pkg.Id)
 								targetResults[bi.origIdx] = Result{
 									Package:  bi.pkg,
 									Status:   StatusSucceeded,
@@ -485,7 +529,7 @@ func (e *Executor) executeManagerGroup(
 								Error:    err,
 							}
 						} else {
-							fmt.Fprintf(out, "Successfully upgraded %s\n", bi.pkg.Id)
+							fmt.Fprintf(out, "Upgrade command completed for %s\n", bi.pkg.Id)
 							targetResults[bi.origIdx] = Result{
 								Package:  bi.pkg,
 								Status:   StatusSucceeded,
@@ -501,7 +545,12 @@ func (e *Executor) executeManagerGroup(
 
 		fmt.Fprintf(out, "\n--- Upgrading: %s (%s) ---\n", pkg.Id, pkg.ManagerName)
 		start := time.Now()
-		err := mgr.UpgradePackage(ctx, pkg.Id)
+		var err error
+		if versioned && pkg.AvailableVersion != "" {
+			err = exact.UpgradeTo(ctx, pkg.Id, pkg.AvailableVersion)
+		} else {
+			err = mgr.UpgradePackage(ctx, pkg.Id)
+		}
 		dur := time.Since(start)
 		if err != nil {
 			fmt.Fprintf(errOut, "Error upgrading %s: %v\n", pkg.Id, err)
@@ -512,7 +561,7 @@ func (e *Executor) executeManagerGroup(
 				Error:    err,
 			}
 		} else {
-			fmt.Fprintf(out, "Successfully upgraded %s\n", pkg.Id)
+			fmt.Fprintf(out, "Upgrade command completed for %s\n", pkg.Id)
 			targetResults[item.origIdx] = Result{
 				Package:  pkg,
 				Status:   StatusSucceeded,

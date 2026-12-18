@@ -41,7 +41,12 @@ func (a *AptManager) RollbackPackage(ctx context.Context, id, targetVersion stri
 		stderr = io.Discard
 	}
 
-	runExe, runArgs := pm.WrapSudo(exe, []string{"install", "-y", "--allow-downgrades", id + "=" + targetVersion})
+	args := []string{"install", "-y", "--allow-downgrades"}
+	if a.offline {
+		args = append(args, "--no-download")
+	}
+	args = append(args, id+"="+targetVersion)
+	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, a.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("apt rollback failed for %s=%s: %w", id, targetVersion, err)
 	}

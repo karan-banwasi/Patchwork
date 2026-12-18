@@ -8,11 +8,13 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/karan-banwasi/patchwork/internal/application"
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/profile"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
+	pmversion "github.com/karan-banwasi/patchwork/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -53,6 +55,7 @@ type importJSONOutput struct {
 }
 
 func newImportCmd() *cobra.Command {
+	var review bool
 	opts := importOptions{
 		skipExisting:     true,
 		acceptAgreements: true,
@@ -125,6 +128,9 @@ func newImportCmd() *cobra.Command {
 				return strings.ToLower(strings.TrimSpace(raw))
 			}
 
+			if prof.Locked && len(opts.mapManagers) > 0 {
+				return fmt.Errorf("cannot remap managers in a locked profile")
+			}
 			mgrMap, err := parseManagerMappings(opts.mapManagers, resolveMgrName)
 			if err != nil {
 				return err
@@ -164,7 +170,7 @@ func newImportCmd() *cobra.Command {
 				return canon
 			}
 
-			var packages []profile.ProfilePackage
+			packages := make([]profile.ProfilePackage, 0, len(prof.Packages))
 			for _, pkg := range prof.Packages {
 				effMgr := applyMapping(pkg.Manager)
 				if len(includeSet) > 0 && !includeSet[effMgr] {
@@ -177,7 +183,7 @@ func newImportCmd() *cobra.Command {
 				packages = append(packages, pkg)
 			}
 
-			var pins []config.PinEntry
+			pins := make([]config.PinEntry, 0, len(prof.Pins))
 			for _, pin := range prof.Pins {
 				if pin.Manager != "" {
 					effMgr := applyMapping(pin.Manager)
@@ -192,8 +198,17 @@ func newImportCmd() *cobra.Command {
 				pins = append(pins, pin)
 			}
 
+			if review {
+				return encodeIndentedJSON(out, map[string]any{"schema_version": upgrade.CurrentSchemaVersion, "packages": packages, "pins": pins, "locked": prof.Locked, "accept_agreements": opts.acceptAgreements, "trust_repository": opts.trustRepository})
+			}
+			if !opts.dryRun && isEnvTruthy("PATCHWORK_OFFLINE") && len(packages) > 0 {
+				return fmt.Errorf("profile installation is unavailable offline")
+			}
+			if prof.Locked {
+				opts.skipExisting = true
+			}
 			// Preload installed packages per needed manager when --skip-existing is enabled.
-			installedByMgr := make(map[string]map[string]bool)
+			installedByMgr := make(map[string]map[string]string)
 			if opts.skipExisting {
 				checkedMgrs := make(map[string]bool)
 				for _, pkg := range packages {
@@ -220,42 +235,71 @@ func newImportCmd() *cobra.Command {
 					installed, listErr := lister.ListInstalled(cctx)
 					cancel()
 					if listErr != nil {
+						if prof.Locked {
+							return listErr
+						}
 						if !opts.json {
 							fmt.Fprintf(errOut, "Warning: [%s] failed to list installed packages for --skip-existing: %v\n", mgr.Name(), listErr)
 						}
 						continue
 					}
-					idSet := make(map[string]bool, len(installed))
+					idSet := make(map[string]string, len(installed))
 					for _, inst := range installed {
-						idSet[strings.ToLower(inst.ID)] = true
+						idSet[strings.ToLower(inst.ID)] = inst.Version
 					}
 					installedByMgr[canon] = idSet
 				}
 			}
 
-			// Restore pins if present.
-			pinsRestored := 0
-			if len(pins) > 0 {
-				if opts.dryRun {
-					pinsRestored = len(pins)
-				} else {
-					cfg, err := config.Load()
-					if err != nil {
-						return fmt.Errorf("failed to load configuration to restore pins: %w", err)
+			if prof.Locked {
+				seen := map[string]bool{}
+				for _, p := range packages {
+					key := p.Manager + ":" + strings.ToLower(p.ID)
+					if seen[key] {
+						return fmt.Errorf("duplicate locked package %s", key)
 					}
-					for _, pin := range pins {
-						if !hasExactPinEntry(cfg, pin) && cfg.AddPinEntry(pin) {
-							pinsRestored++
+					seen[key] = true
+					if application.UnknownVersion(p.Version) {
+						return fmt.Errorf("invalid locked version for %s", key)
+					}
+					m, ok := registry.GetManager(p.Manager)
+					canon := p.Manager
+					if ok {
+						canon = strings.ToLower(m.Name())
+					}
+					if !ok || registry.IsDisabled(m.Name()) || installedByMgr[canon] == nil {
+						return fmt.Errorf("cannot verify locked manager %s", p.Manager)
+					}
+					if err := m.ValidateID(p.ID); err != nil {
+						return err
+					}
+					installed, exists := installedByMgr[canon][strings.ToLower(p.ID)]
+					if !exists {
+						if _, ok := m.(pm.Installer); !ok || !pm.Describe(m).Exact {
+							return fmt.Errorf("cannot enforce locked version for %s:%s", p.Manager, p.ID)
 						}
-					}
-					if pinsRestored > 0 {
-						if err := cfg.Save(); err != nil {
-							return fmt.Errorf("failed to save restored pins: %w", err)
+					} else if installed != p.Version {
+						cmp := pmversion.Compare(m.Name(), installed, p.Version)
+						switch {
+						case cmp < 0:
+							if _, ok := m.(pm.VersionedUpgrader); !ok {
+								return fmt.Errorf("cannot enforce locked upgrade for %s:%s", p.Manager, p.ID)
+							}
+						case cmp > 0:
+							if _, ok := m.(pm.Rollbackable); !ok {
+								return fmt.Errorf("cannot enforce locked downgrade for %s:%s", p.Manager, p.ID)
+							}
+						default:
+							_, isExactUp := m.(pm.VersionedUpgrader)
+							_, isRollback := m.(pm.Rollbackable)
+							_, isInst := m.(pm.Installer)
+							if !isExactUp && !isRollback && !(isInst && pm.Describe(m).Exact) {
+								return fmt.Errorf("cannot enforce locked version for %s:%s", p.Manager, p.ID)
+							}
 						}
 					}
 				}
 			}
-
 			var (
 				results        = make([]importResultItem, 0, len(packages))
 				installedCount int
@@ -341,30 +385,58 @@ func newImportCmd() *cobra.Command {
 					continue
 				}
 
-				if opts.skipExisting {
-					if idSet, ok := installedByMgr[strings.ToLower(canonName)]; ok && idSet[strings.ToLower(pkg.ID)] {
-						skippedCount++
-						results = append(results, importResultItem{
-							Manager: canonName,
-							ID:      pkg.ID,
-							Version: pkg.Version,
-							Status:  "skipped",
-						})
-						continue
-					}
-				}
-
-				installer, ok := mgr.(pm.Installer)
-				if !ok {
-					failedCount++
+				installedVer, isInstalled := installedByMgr[strings.ToLower(canonName)][strings.ToLower(pkg.ID)]
+				if opts.skipExisting && isInstalled && (!prof.Locked || installedVer == pkg.Version) {
+					skippedCount++
 					results = append(results, importResultItem{
 						Manager: canonName,
 						ID:      pkg.ID,
 						Version: pkg.Version,
-						Status:  "failed",
-						Error:   fmt.Sprintf("package manager %q does not support installing packages", canonName),
+						Status:  "skipped",
 					})
 					continue
+				}
+
+				var (
+					action func() error
+					verb   = "Installing"
+				)
+				if prof.Locked && isInstalled && installedVer != pkg.Version {
+					cmp := pmversion.Compare(canonName, installedVer, pkg.Version)
+					if cmp < 0 {
+						if up, ok := mgr.(pm.VersionedUpgrader); ok {
+							verb = "Upgrading"
+							action = func() error { return up.UpgradeTo(ctx, pkg.ID, pkg.Version) }
+						}
+					} else if cmp > 0 {
+						if rb, ok := mgr.(pm.Rollbackable); ok {
+							verb = "Rolling back"
+							action = func() error { return rb.RollbackPackage(ctx, pkg.ID, pkg.Version) }
+						}
+					} else {
+						if up, ok := mgr.(pm.VersionedUpgrader); ok {
+							verb = "Upgrading"
+							action = func() error { return up.UpgradeTo(ctx, pkg.ID, pkg.Version) }
+						} else if rb, ok := mgr.(pm.Rollbackable); ok {
+							verb = "Rolling back"
+							action = func() error { return rb.RollbackPackage(ctx, pkg.ID, pkg.Version) }
+						}
+					}
+				}
+				if action == nil {
+					installer, ok := mgr.(pm.Installer)
+					if !ok {
+						failedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "failed",
+							Error:   fmt.Sprintf("package manager %q does not support installing packages", canonName),
+						})
+						continue
+					}
+					action = func() error { return installer.InstallPackage(ctx, pkg.ID, pkg.Version) }
 				}
 
 				if opts.dryRun {
@@ -380,13 +452,27 @@ func newImportCmd() *cobra.Command {
 
 				if !opts.json {
 					if pkg.Version != "" {
-						fmt.Fprintf(out, "Installing %s (%s) via %s...\n", pkg.ID, pkg.Version, canonName)
+						fmt.Fprintf(out, "%s %s (%s) via %s...\n", verb, pkg.ID, pkg.Version, canonName)
 					} else {
-						fmt.Fprintf(out, "Installing %s via %s...\n", pkg.ID, canonName)
+						fmt.Fprintf(out, "%s %s via %s...\n", verb, pkg.ID, canonName)
 					}
 				}
 
-				if err := installer.InstallPackage(ctx, pkg.ID, pkg.Version); err != nil {
+				installErr := action()
+				if installErr == nil && prof.Locked {
+					versions, err := upgrade.VerifyInventory(ctx, registry, mgr, []pm.PackageUpdate{{
+						Id:               pkg.ID,
+						Name:             pkg.ID,
+						ManagerName:      canonName,
+						AvailableVersion: pkg.Version,
+					}})
+					if err != nil {
+						installErr = err
+					} else if versions[strings.ToLower(pkg.ID)] != pkg.Version {
+						installErr = fmt.Errorf("locked version %s was not installed (got %q)", pkg.Version, versions[strings.ToLower(pkg.ID)])
+					}
+				}
+				if err := installErr; err != nil {
 					failedCount++
 					results = append(results, importResultItem{
 						Manager: canonName,
@@ -407,6 +493,28 @@ func newImportCmd() *cobra.Command {
 				})
 			}
 
+			pinsRestored := 0
+			if failedCount == 0 && len(pins) > 0 {
+				if !opts.dryRun {
+					unlock, err := config.Lock(cmd.Context())
+					if err != nil {
+						return err
+					}
+					defer unlock()
+				}
+				cfg, err := config.Load()
+				if err != nil {
+					return err
+				}
+				pinsRestored = application.MergePins(cfg, pins)
+				if !opts.dryRun && pinsRestored > 0 {
+					if err := cfg.Save(); err != nil {
+						return fmt.Errorf("save restored pins: %w", err)
+					}
+				}
+			} else if failedCount > 0 && len(pins) > 0 {
+				fmt.Fprintln(errOut, "Pins unchanged because package installation failed.")
+			}
 			if opts.json {
 				payload := importJSONOutput{
 					SchemaVersion: upgrade.CurrentSchemaVersion,
@@ -435,6 +543,7 @@ func newImportCmd() *cobra.Command {
 		},
 	}
 
+	cmd.Flags().BoolVar(&review, "review", false, "Inspect mapped package requests, pins and trust settings as JSON without installation")
 	cmd.Flags().StringSliceVarP(&opts.managers, "manager", "m", nil, "Import packages only for specific package manager(s)")
 	cmd.Flags().StringSliceVar(&opts.excludeManagers, "exclude-manager", nil, "Exclude packages from specific package manager(s) during import")
 	cmd.Flags().StringSliceVar(&opts.mapManagers, "map-manager", nil, "Remap package manager names during import (e.g. brew=winget)")
@@ -527,28 +636,4 @@ func renderImportSummary(out io.Writer, results []importResultItem, pinsRestored
 		fmt.Fprintf(out, "\nTotal: %d | Installed: %d | Skipped: %d | Failed: %d | Pins restored: %d\n",
 			len(results), installed, skipped, failed, pinsRestored)
 	}
-}
-
-func hasExactPinEntry(cfg *config.Config, target config.PinEntry) bool {
-	if cfg == nil {
-		return false
-	}
-	targetMgr := strings.ToLower(strings.TrimSpace(target.Manager))
-	targetID := strings.TrimSpace(target.ID)
-	for _, p := range cfg.Pins {
-		if !strings.EqualFold(strings.TrimSpace(p.Manager), targetMgr) || !strings.EqualFold(strings.TrimSpace(p.ID), targetID) {
-			continue
-		}
-		if p.Version != target.Version || p.Reason != target.Reason {
-			continue
-		}
-		if (p.ExpiresAt == nil) != (target.ExpiresAt == nil) {
-			continue
-		}
-		if p.ExpiresAt != nil && !p.ExpiresAt.Equal(*target.ExpiresAt) {
-			continue
-		}
-		return true
-	}
-	return false
 }

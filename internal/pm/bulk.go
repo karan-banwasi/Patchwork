@@ -1,6 +1,20 @@
 package pm
 
-import "context"
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+type bulkKey struct{}
+type inventoryCheck struct {
+	list     func(context.Context) (map[string]string, error)
+	versions map[string]PackageUpdate
+}
+
+func WithBulkInventory(ctx context.Context, list func(context.Context) (map[string]string, error), versions map[string]PackageUpdate) context.Context {
+	return context.WithValue(ctx, bulkKey{}, inventoryCheck{list, versions})
+}
 
 // RunDetailedBulk validates ids, attempts a single bulk upgrade via bulkFn, and if
 // that fails (without context cancellation), falls back to upgrading each package
@@ -43,8 +57,30 @@ func RunDetailedBulk(
 		return results, nil
 	}
 
+	check, verify := ctx.Value(bulkKey{}).(inventoryCheck)
+	var current map[string]string
+	if verify {
+		var err error
+		current, err = check.list(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("bulk operation failed; cannot determine safe retries: %w", err)
+		}
+	}
 	results := make([]BulkPackageResult, len(ids))
 	for i, id := range ids {
+		if verify {
+			key := strings.ToLower(id)
+			p := check.versions[key]
+			v := current[key]
+			if v != "" && v == p.AvailableVersion {
+				results[i] = BulkPackageResult{ID: id, Succeeded: true}
+				continue
+			}
+			if v == "" || v != p.Version {
+				results[i] = BulkPackageResult{ID: id, Error: fmt.Errorf("cannot safely retry %s after partial upgrade", id)}
+				continue
+			}
+		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			results[i] = BulkPackageResult{ID: id, Succeeded: false, Error: ctxErr}
 			continue

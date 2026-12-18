@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	_ pm.Lister    = (*FlatpakManager)(nil)
-	_ pm.Installer = (*FlatpakManager)(nil)
+	_ pm.Lister                = (*FlatpakManager)(nil)
+	_ pm.VerificationInventory = (*FlatpakManager)(nil)
+	_ pm.Installer             = (*FlatpakManager)(nil)
 )
 
 // ListInstalled runs `flatpak list --app --columns=application,name,version` and parses installed Flatpak apps.
@@ -37,6 +38,53 @@ func (f *FlatpakManager) ListInstalled(ctx context.Context) ([]pm.InstalledPacka
 	}
 
 	return parseFlatpakInstalled(stdout.String()), nil
+}
+
+// InstalledVersions queries installed Flatpak applications and runtimes for verification.
+func (f *FlatpakManager) InstalledVersions(ctx context.Context, _ []pm.PackageUpdate) (map[string]string, error) {
+	exe, err := f.Path()
+	if err != nil {
+		return nil, err
+	}
+	runner := f.runner
+	if runner == nil {
+		runner = pm.ExecRunner{}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := runner.Run(ctx, exe, []string{"list", "--columns=application,version"}, nil, &stdout, &stderr); err != nil {
+		errMsg := strings.TrimSpace(stderr.String())
+		if errMsg != "" {
+			return nil, fmt.Errorf("flatpak list failed: %w (%s)", err, errMsg)
+		}
+		return nil, fmt.Errorf("flatpak list failed: %w", err)
+	}
+
+	installed := make(map[string]string)
+	for _, rawLine := range strings.Split(stdout.String(), "\n") {
+		line := strings.TrimRight(rawLine, "\r\n")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var id, ver string
+		if strings.Contains(line, "\t") {
+			parts := strings.Split(line, "\t")
+			if len(parts) >= 2 {
+				id = strings.TrimSpace(parts[0])
+				ver = strings.TrimSpace(parts[1])
+			}
+		} else {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 {
+				id = fields[0]
+				ver = fields[1]
+			}
+		}
+		if id != "" && pm.ValidateFlatpakID(id) == nil {
+			installed[id] = ver
+		}
+	}
+	return installed, nil
 }
 
 func parseFlatpakInstalled(output string) []pm.InstalledPackage {

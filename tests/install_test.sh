@@ -119,7 +119,7 @@ printf "\n--- Testing verify_attestation ---\n"
 assert_success "verify_attestation succeeds when skip_attest=1" \
     verify_attestation "$DUMMY_FILE" "karan-banwasi/Patchwork" 1 0 0
 
-assert_success "verify_attestation succeeds when gh missing and require_attest=0" \
+assert_failure "verify_attestation fails without a verifier" \
     verify_attestation "$DUMMY_FILE" "karan-banwasi/Patchwork" 0 0 0
 
 assert_failure "verify_attestation fails when gh missing and require_attest=1" \
@@ -174,6 +174,50 @@ assert_eq "https://github.com/o/r/releases/download/v1.0.0/SHA256SUMS" \
 HTTP_ONLY_JSON='{"assets":[{"name":"pw-linux-amd64","browser_download_url":"http://insecure.example.com/pw-linux-amd64"}]}'
 assert_failure "extract_asset_url rejects non-HTTPS URLs" \
     extract_asset_url "$HTTP_ONLY_JSON" "pw-linux-amd64"
+
+# Test 8: cosign fallback with explicit params and preflight verifier check
+printf "\n--- Testing cosign fallback & preflight checks ---\n"
+MOCK_BIN="$TEST_TMP/mock-bin"
+mkdir -p "$MOCK_BIN"
+cat <<'EOF' > "$MOCK_BIN/curl"
+#!/bin/sh
+out=""
+auth=""
+url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        -H) auth="$2"; shift 2 ;;
+        http*://*) url="$1"; shift ;;
+        *) shift ;;
+    esac
+done
+printf '%s|%s\n' "$url" "$auth" > "${PW_MOCK_LOG:?}"
+printf '{"mock":"bundle"}' > "$out"
+EOF
+cat <<'EOF' > "$MOCK_BIN/cosign"
+#!/bin/sh
+printf 'cosign:%s\n' "$*" >> "${PW_MOCK_LOG:?}"
+exit "${PW_MOCK_COSIGN_EXIT:-0}"
+EOF
+chmod +x "$MOCK_BIN/curl" "$MOCK_BIN/cosign"
+
+export PW_MOCK_LOG="$TEST_TMP/mock.log"
+: > "$PW_MOCK_LOG"
+export PW_MOCK_COSIGN_EXIT=0
+assert_success "verify_attestation falls back to cosign with explicit bin_url and cleans bundle" \
+    env PATH="$MOCK_BIN:/usr/bin:/bin" PW_MOCK_LOG="$PW_MOCK_LOG" PW_MOCK_COSIGN_EXIT=0 \
+    sh -c 'script=$1; target=$2; set --; PW_FUNCTIONS_ONLY=1 . "$script"; verify_attestation "$target" "Karan-Banwasi/Patchwork" 0 0 0 "https://github.com/r/pw-linux-amd64" "Authorization: Bearer tok"' _ "$INSTALL_SH" "$DUMMY_FILE"
+assert_failure "verify_attestation removes temporary bundle after cosign verification" test -f "$DUMMY_FILE.sigstore.json"
+assert_success "verify_attestation passes auth header and case-insensitive repo regex to cosign" \
+    grep -Fq '(?i:Karan-Banwasi/Patchwork)' "$PW_MOCK_LOG"
+assert_success "verify_attestation downloads bundle with Authorization header" \
+    grep -Fq 'https://github.com/r/pw-linux-amd64.sigstore.json|Authorization: Bearer tok' "$PW_MOCK_LOG"
+assert_failure "verify_attestation fails closed when cosign exits non-zero" \
+    env PATH="$MOCK_BIN:/usr/bin:/bin" PW_MOCK_LOG="$PW_MOCK_LOG" PW_MOCK_COSIGN_EXIT=1 \
+    sh -c 'script=$1; target=$2; set --; PW_FUNCTIONS_ONLY=1 . "$script"; verify_attestation "$target" "karan-banwasi/Patchwork" 0 0 0 "https://github.com/r/pw-linux-amd64"' _ "$INSTALL_SH" "$DUMMY_FILE"
+assert_failure "preflight fails without gh or cosign when attestation is enabled" \
+    env PATH="/usr/bin:/bin" sh "$INSTALL_SH" --install-dir "$TEST_TMP/dest"
 
 # Cleanup
 rm -rf "$TEST_TMP"

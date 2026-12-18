@@ -65,9 +65,20 @@ type Lister interface {
 	ListInstalled(ctx context.Context) ([]InstalledPackage, error)
 }
 
+// VerificationInventory resolves installed versions specifically for post-upgrade verification
+// when ListInstalled omits targets (e.g. runtimes) or formatting metadata (e.g. revisions).
+type VerificationInventory interface {
+	InstalledVersions(ctx context.Context, targets []PackageUpdate) (map[string]string, error)
+}
+
 // Installer is an optional interface implemented by managers that can install a package by ID and optional version.
 type Installer interface {
 	InstallPackage(ctx context.Context, id, version string) error
+}
+
+// VersionedUpgrader installs a specific approved release.
+type VersionedUpgrader interface {
+	UpgradeTo(context.Context, string, string) error
 }
 
 // PackageUpdate represents an available update for a package managed by a package manager.
@@ -145,6 +156,22 @@ type DetailedBulkUpgrader interface {
 // that support operating in offline mode.
 type OfflineConfigurable interface {
 	SetOffline(offline bool)
+}
+
+// OfflineUpgrader explicitly promises a cache-only upgrade when offline is set.
+type OfflineUpgrader interface {
+	OfflineConfigurable
+	SupportsOfflineUpgrade() bool
+}
+
+func CanUpgradeOffline(m Manager) bool {
+	o, ok := m.(OfflineUpgrader)
+	return ok && o.SupportsOfflineUpgrade()
+}
+
+// SecurityProvider resolves security updates using native advisory metadata.
+type SecurityProvider interface {
+	SecurityUpdates(context.Context) ([]PackageUpdate, error)
 }
 
 // NetworkDependent is an optional interface implemented by package managers

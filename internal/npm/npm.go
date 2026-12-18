@@ -20,7 +20,9 @@ var (
 	_ pm.BulkUpgrader         = (*NpmManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*NpmManager)(nil)
 	_ pm.IOConfigurable       = (*NpmManager)(nil)
+	_ pm.VersionedUpgrader    = (*NpmManager)(nil)
 	_ pm.OfflineConfigurable  = (*NpmManager)(nil)
+	_ pm.OfflineUpgrader      = (*NpmManager)(nil)
 	_ pm.NetworkDependent     = (*NpmManager)(nil)
 )
 
@@ -255,3 +257,5 @@ func (n *NpmManager) UpgradePackages(ctx context.Context, ids []string) error {
 func (n *NpmManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
 	return pm.RunDetailedBulk(ctx, ids, n.ValidateID, n.UpgradePackages, n.UpgradePackage)
 }
+
+func (*NpmManager) SupportsOfflineUpgrade() bool { return true }

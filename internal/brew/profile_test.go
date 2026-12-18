@@ -87,3 +87,26 @@ func TestBrew_InstallPackage(t *testing.T) {
 		t.Error("expected error for flag injection in version")
 	}
 }
+
+func TestBrew_ListInstalled_TapFullNameAndCaskCollision(t *testing.T) {
+	mock := &mockProfileRunner{
+		stdout: `{
+			"formulae": [{"name": "foo", "full_name": "custom/tap/foo", "installed": [{"version": "1.2.3"}], "linked_keg": "1.2.3"}],
+			"casks": [{"token": "foo", "name": ["Foo App"], "installed": "2.0.0"}]
+		}`,
+	}
+	mgr := NewBrewManager()
+	mgr.exePath = "/opt/homebrew/bin/brew"
+	mgr.runner = mock
+
+	pkgs, err := mgr.ListInstalled(context.Background())
+	if err != nil {
+		t.Fatalf("ListInstalled failed: %v", err)
+	}
+	if len(pkgs) != 2 {
+		t.Fatalf("expected 2 packages, got %d: %+v", len(pkgs), pkgs)
+	}
+	if pkgs[0].ID != "custom/tap/foo" || pkgs[1].ID != "homebrew/cask/foo" {
+		t.Fatalf("unexpected tap/cask disambiguation: %+v", pkgs)
+	}
+}

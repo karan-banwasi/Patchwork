@@ -89,3 +89,10 @@ func (b *BunManager) InstallPackage(ctx context.Context, id, version string) err
 	}
 	return nil
 }
+
+func (m *BunManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return m.InstallPackage(ctx, id, v)
+}

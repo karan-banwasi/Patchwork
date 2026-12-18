@@ -52,9 +52,12 @@ function Test-AttestationProvenance {
         [Parameter(Mandatory = $true)]
         [string]$Repo,
         [string]$SignerWorkflow,
+        [string]$BundleUrl = "",
+        [hashtable]$Headers = @{},
         [switch]$SkipAttestation,
         [switch]$RequireAttestation,
         [bool]$HasGh = [bool](Get-Command gh -ErrorAction SilentlyContinue),
+        [bool]$HasCosign = [bool](Get-Command cosign -ErrorAction SilentlyContinue),
         [scriptblock]$GhRunner = {
             param($RunnerArgs)
             $prevEap = $ErrorActionPreference
@@ -69,6 +72,25 @@ function Test-AttestationProvenance {
             } finally {
                 $ErrorActionPreference = $prevEap
             }
+        },
+        [scriptblock]$CosignRunner = {
+            param($BundlePath, $IdentityRegex, $TargetPath)
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $out = & cosign verify-blob --bundle $BundlePath --certificate-identity-regexp $IdentityRegex --certificate-oidc-issuer https://token.actions.githubusercontent.com $TargetPath 2>&1
+                $code = if ($null -ne $global:LASTEXITCODE) { $global:LASTEXITCODE } elseif ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 0 }
+                return [PSCustomObject]@{
+                    Output = ($out | Out-String).Trim()
+                    ExitCode = $code
+                }
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+        },
+        [scriptblock]$DownloadFile = {
+            param($Uri, $OutFile, $RequestHeaders)
+            Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $RequestHeaders -UseBasicParsing | Out-Null
         }
     )
 
@@ -85,7 +107,29 @@ function Test-AttestationProvenance {
         if ($RequireAttestation) {
             throw "Attestation verification required (-RequireAttestation), but GitHub CLI ('gh') is not installed or available on PATH."
         }
-        Write-Verbose "GitHub CLI ('gh') not found; skipping attestation check."
+        if (-not $HasCosign -or -not $BundleUrl) {
+            throw "Install gh or cosign to verify the release. -SkipAttestation explicitly disables verification."
+        }
+        if ($BundleUrl -notmatch '^https://') {
+            throw "Refusing non-HTTPS signature bundle URL: $BundleUrl"
+        }
+        $bundle = "$BinaryPath.sigstore.json"
+        try {
+            & $DownloadFile $BundleUrl $bundle $Headers
+            $identity = '^https://github[.]com/(?i:' + [regex]::Escape($Repo) + ')/[.]github/workflows/release[.]yml@(refs/heads/main|refs/tags/v.*)$'
+            $cosignRes = & $CosignRunner $bundle $identity $BinaryPath
+            $cosignCode = 0
+            if ($cosignRes -is [PSCustomObject] -and ($null -ne $cosignRes.PSObject.Properties['ExitCode'])) {
+                $cosignCode = [int]$cosignRes.ExitCode
+            } elseif ($null -ne $global:LASTEXITCODE) {
+                $cosignCode = [int]$global:LASTEXITCODE
+            } elseif ($null -ne $LASTEXITCODE) {
+                $cosignCode = [int]$LASTEXITCODE
+            }
+            if ($cosignCode -ne 0) {
+                throw "Release signature verification failed."
+            }
+        } finally { Remove-Item -LiteralPath $bundle -Force -ErrorAction SilentlyContinue }
         return $true
     }
 
@@ -289,9 +333,16 @@ if ($SkipAttestation -and $RequireAttestation) {
 }
 
 $hasGh = [bool](Get-Command gh -ErrorAction SilentlyContinue)
-if ($RequireAttestation -and -not $hasGh) {
-    Write-Error "Attestation verification required (-RequireAttestation), but GitHub CLI ('gh') is not installed or available on PATH."
-    exit 1
+$hasCosign = [bool](Get-Command cosign -ErrorAction SilentlyContinue)
+if (-not $SkipAttestation) {
+    if ($RequireAttestation -and -not $hasGh) {
+        Write-Error "Attestation verification required (-RequireAttestation), but GitHub CLI ('gh') is not installed or available on PATH."
+        exit 1
+    }
+    if (-not $hasGh -and -not $hasCosign) {
+        Write-Error "Install gh or cosign to verify the release. -SkipAttestation explicitly disables verification."
+        exit 1
+    }
 }
 
 $repo = $Repo
@@ -323,6 +374,8 @@ $tmpManifest = Join-Path $env:TEMP "pw-$tmpId.manifest"
 Write-Host "Installing Patchwork (pw) for $arch..." -ForegroundColor Cyan
 
 $downloaded = $false
+$exeAsset = $null
+$headers = @{}
 
 # 1. Try downloading latest stable release via GitHub CLI
 if ($hasGh) {
@@ -425,8 +478,10 @@ try {
     Write-Host "Verified SHA256 checksum ($($actualHash.Substring(0, 12))...)." -ForegroundColor Green
 
     $signerWorkflow = "$repo/.github/workflows/release.yml"
+    $bundleUrl = if ($exeAsset -and $exeAsset.browser_download_url) { "$($exeAsset.browser_download_url).sigstore.json" } else { "" }
     $null = Test-AttestationProvenance -BinaryPath $tmpExe -Repo $repo -SignerWorkflow $signerWorkflow `
-        -SkipAttestation:$SkipAttestation -RequireAttestation:$RequireAttestation -HasGh:$hasGh
+        -BundleUrl $bundleUrl -Headers $headers `
+        -SkipAttestation:$SkipAttestation -RequireAttestation:$RequireAttestation -HasGh:$hasGh -HasCosign:$hasCosign
 
     Move-Item -Path $tmpExe -Destination $exePath -Force
     Unblock-File -Path $exePath -ErrorAction SilentlyContinue

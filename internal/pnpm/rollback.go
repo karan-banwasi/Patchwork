@@ -41,7 +41,11 @@ func (p *PnpmManager) RollbackPackage(ctx context.Context, id, targetVersion str
 		stderr = io.Discard
 	}
 
-	if err := runner.Run(ctx, exe, []string{"add", "-g", id + "@" + targetVersion}, p.stdin, stdout, stderr); err != nil {
+	args := []string{"add", "-g", id + "@" + targetVersion}
+	if p.offline {
+		args = append(args, "--offline")
+	}
+	if err := runner.Run(ctx, exe, args, p.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("pnpm rollback failed for %s@%s: %w", id, targetVersion, err)
 	}
 	return nil

@@ -20,6 +20,7 @@ var (
 type brewInstalledV2 struct {
 	Formulae []struct {
 		Name      string `json:"name"`
+		FullName  string `json:"full_name"`
 		Installed []struct {
 			Version string `json:"version"`
 		} `json:"installed"`
@@ -67,10 +68,20 @@ func parseBrewInstalledJSON(output string) ([]pm.InstalledPackage, error) {
 	}
 
 	var pkgs []pm.InstalledPackage
+	formulaIDs := make(map[string]bool, len(root.Formulae)*2)
 	for _, f := range root.Formulae {
-		id := strings.TrimSpace(f.Name)
+		name := strings.TrimSpace(f.Name)
+		fullName := strings.TrimSpace(f.FullName)
+		id := name
+		if strings.Contains(fullName, "/") && pm.ValidateBrewID(fullName) == nil {
+			id = fullName
+		}
 		if id == "" || pm.ValidateBrewID(id) != nil {
 			continue
+		}
+		formulaIDs[strings.ToLower(id)] = true
+		if name != "" {
+			formulaIDs[strings.ToLower(name)] = true
 		}
 		ver := strings.TrimSpace(f.LinkedKeg)
 		if ver == "" && len(f.Installed) > 0 {
@@ -89,8 +100,12 @@ func parseBrewInstalledJSON(output string) ([]pm.InstalledPackage, error) {
 		if id == "" || pm.ValidateBrewID(id) != nil {
 			continue
 		}
+		displayName := extractCaskName(c.Name, id)
+		if formulaIDs[strings.ToLower(id)] && !strings.Contains(id, "/") {
+			id = "homebrew/cask/" + id
+		}
 		pkgs = append(pkgs, pm.InstalledPackage{
-			Name:        extractCaskName(c.Name, id),
+			Name:        displayName,
 			ID:          id,
 			Version:     strings.TrimSpace(c.Installed),
 			ManagerName: "brew",

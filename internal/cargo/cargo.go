@@ -26,6 +26,8 @@ var (
 	_ pm.DetailedBulkUpgrader = (*CargoManager)(nil)
 	_ pm.WarningFetcher       = (*CargoManager)(nil)
 	_ pm.OfflineConfigurable  = (*CargoManager)(nil)
+	_ pm.OfflineUpgrader      = (*CargoManager)(nil)
+	_ pm.VersionedUpgrader    = (*CargoManager)(nil)
 	_ pm.NetworkDependent     = (*CargoManager)(nil)
 	_ pm.IOConfigurable       = (*CargoManager)(nil)
 )
@@ -312,3 +314,5 @@ func (c *CargoManager) UpgradePackages(ctx context.Context, ids []string) error 
 func (c *CargoManager) UpgradePackagesDetailed(ctx context.Context, ids []string) ([]pm.BulkPackageResult, error) {
 	return pm.RunDetailedBulk(ctx, ids, c.ValidateID, c.UpgradePackages, c.UpgradePackage)
 }
+
+func (*CargoManager) SupportsOfflineUpgrade() bool { return true }

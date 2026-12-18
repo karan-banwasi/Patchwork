@@ -62,7 +62,7 @@
 
 ## Code Layout
 - `main.go` & `cmd/pw/main.go`: CLI entry points.
-- `cmd/`: CLI commands (`root.go`, `selfupdate.go`, `selfupdate_notice.go`, `selfupdate_trust.go`, `upgrade.go`, `check.go`, `pin.go`, `doctor.go`, `cleanup.go`, `config.go`, `history.go`, `rollback.go`, `export.go`, `import.go`, `schedule.go`, `version.go`, `completion.go`, `format.go`, `selector.go`, `registry_*.go`).
+- `cmd/`: CLI commands (`root.go`, `selfupdate.go`, `selfupdate_notice.go`, `plan.go`, `audit.go`, `diff.go`, `upgrade.go`, `check.go`, `pin.go`, `doctor.go`, `cleanup.go`, `config.go`, `history.go`, `rollback.go`, `export.go`, `import.go`, `schedule.go`, `version.go`, `completion.go`, `format.go`, `selector.go`, `registry_*.go`).
 - `internal/pm/`: Package manager core interfaces (`Manager`, extension interfaces, `Registry`, `Runner`).
 - `internal/<manager>/`: Concrete drivers for 24 supported package managers.
 - `internal/{config,exitcodes,history,httputil,profile,schedule,upgrade,version}/`: Shared subsystems and domain logic.

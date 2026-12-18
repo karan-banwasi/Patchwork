@@ -282,3 +282,23 @@ Emitted by `pw version --json`:
 | `os` | string | Operating system (`runtime.GOOS`). |
 | `arch` | string | Architecture (`runtime.GOARCH`). |
 | `go_version` | string | Go toolchain version used to build `pw`. |
+
+---
+
+## 12. Audit Schema (`pw audit --json`)
+
+Emitted by `pw audit --json`:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `schema_version` | string | `"1.0.0"` |
+| `checked` | integer | Total number of inspected packages across supported managers. |
+| `findings` | array of objects | Matching OSV or native security findings (`manager`, `id`, `version`, `advisories`). |
+| `unassessed` | array of strings | Managers or packages that could not be inspected (always a JSON array `[]` when empty). |
+
+---
+
+## 13. Plan & Diff Schemas (`pw plan`, `pw diff --json`)
+
+- `pw plan`: emits `{ "schema_version": "1.0.0", "platform": "<os>/<arch>", "created_at": "<RFC3339>", "targets": [...] }`.
+- `pw diff --json`: emits `{ "schema_version": "1.0.0", "changes": [{ "manager", "id", "installed", "requested", "status" }] }` where `status` is one of `"missing"`, `"different"`, `"unavailable"`, or `"unverifiable"`.

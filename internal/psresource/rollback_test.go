@@ -54,3 +54,29 @@ func TestPSResourceRollbackPackage(t *testing.T) {
 		t.Errorf("expected error for flag-injected version")
 	}
 }
+
+func TestPSResource_UpgradeToPrereleaseAndBulkTerminatingErrors(t *testing.T) {
+	mock := &mockRollbackRunner{}
+	mgr := &PSResourceManager{runner: mock, TrustRepository: true}
+
+	if err := mgr.UpgradeTo(context.Background(), "PSReadLine", "2.4.0-beta1"); err != nil {
+		t.Fatalf("UpgradeTo failed: %v", err)
+	}
+	if !strings.Contains(mock.args[3], "Update-PSResource") || !strings.Contains(mock.args[3], "-Prerelease") || !strings.Contains(mock.args[3], "-TrustRepository") {
+		t.Errorf("unexpected UpgradeTo scriptblock: %q", mock.args[3])
+	}
+
+	if err := mgr.RollbackPackage(context.Background(), "PSReadLine", "2.3.4-rc1"); err != nil {
+		t.Fatalf("RollbackPackage prerelease failed: %v", err)
+	}
+	if !strings.Contains(mock.args[3], "-Prerelease") || !strings.Contains(mock.args[3], "Uninstall-PSResource") {
+		t.Errorf("expected RollbackPackage to pass -Prerelease and clean newer side-by-side versions: %q", mock.args[3])
+	}
+
+	if err := mgr.UpgradePackages(context.Background(), []string{"PSReadLine", "Pester"}); err != nil {
+		t.Fatalf("UpgradePackages failed: %v", err)
+	}
+	if !strings.Contains(mock.args[3], "$ErrorActionPreference = 'Stop'") || !strings.Contains(mock.args[3], "-ErrorAction Stop") {
+		t.Errorf("expected UpgradePackages to enforce terminating errors: %q", mock.args[3])
+	}
+}

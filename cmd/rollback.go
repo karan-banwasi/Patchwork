@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/application"
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/exitcodes"
-	"github.com/karan-banwasi/patchwork/internal/history"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
 	"github.com/spf13/cobra"
@@ -24,14 +24,6 @@ type rollbackOptions struct {
 	json             bool
 	acceptAgreements bool
 	trustRepository  bool
-}
-
-type rollbackTarget struct {
-	Name          string
-	ID            string
-	Manager       string
-	FromVersion   string
-	TargetVersion string
 }
 
 func newRollbackCmd() *cobra.Command {
@@ -49,6 +41,9 @@ func newRollbackCmd() *cobra.Command {
 				return err
 			}
 
+			if !opts.dryRun && isEnvTruthy("PATCHWORK_OFFLINE") {
+				return fmt.Errorf("rollback cannot guarantee offline execution")
+			}
 			out := cmd.OutOrStdout()
 			errOut := cmd.ErrOrStderr()
 			registry, cfg, cfgErr := getDefaultRegistryAndConfig()
@@ -87,7 +82,7 @@ func newRollbackCmd() *cobra.Command {
 				mgrFilter = mgr.Name()
 			}
 
-			targets, preFailures, err := resolveRollbackTargets(opts, args, mgrFilter)
+			targets, preFailures, err := application.ResolveRollbackTargets(application.RollbackRequest{Last: opts.last, RunID: opts.runID, To: opts.to}, args, mgrFilter)
 			if err != nil {
 				return err
 			}
@@ -99,7 +94,7 @@ func newRollbackCmd() *cobra.Command {
 			// Validate rollback support upfront when targeting a single package explicitly.
 			if len(targets) == 1 && len(preFailures) == 0 {
 				t := targets[0]
-				if err := validateRollbackTarget(registry, t); err != nil {
+				if err := application.ValidateRollbackTarget(registry, t); err != nil {
 					return err
 				}
 			}
@@ -125,7 +120,7 @@ func newRollbackCmd() *cobra.Command {
 					})
 					continue
 				}
-				if err := validateRollbackTarget(registry, t); err != nil {
+				if err := application.ValidateRollbackTarget(registry, t); err != nil {
 					if !opts.json {
 						fmt.Fprintf(errOut, "Error rolling back %s (%s): %v\n", t.ID, t.Manager, err)
 					}
@@ -157,6 +152,16 @@ func newRollbackCmd() *cobra.Command {
 				}
 				start := time.Now()
 				rbErr := rb.RollbackPackage(cmd.Context(), t.ID, t.TargetVersion)
+				if _, ok := mgr.(pm.Lister); ok && rbErr == nil {
+					versions, err := upgrade.Inventory(cmd.Context(), registry, mgr)
+					actual := versions[strings.ToLower(t.ID)]
+					pkgMeta.AvailableVersion = actual
+					if err != nil {
+						rbErr = fmt.Errorf("verify rollback: %w", err)
+					} else if actual != t.TargetVersion {
+						rbErr = fmt.Errorf("expected %s, installed %q", t.TargetVersion, actual)
+					}
+				}
 				dur := time.Since(start)
 				if rbErr != nil {
 					if !opts.json {
@@ -184,7 +189,7 @@ func newRollbackCmd() *cobra.Command {
 			if summary.Succeeded > 0 {
 				_ = os.Remove(config.CachePath())
 			}
-			if err := recordRunHistory(summary, opts.manager, "rollback"); err != nil {
+			if err := application.RecordRunHistory(summary, opts.manager, "rollback"); err != nil {
 				fmt.Fprintf(errOut, "Warning: failed to record rollback history: %v\n", err)
 			}
 			if opts.json {
@@ -241,152 +246,7 @@ func validateRollbackFlags(opts rollbackOptions, args []string) error {
 	return nil
 }
 
-func resolveRollbackTargets(opts rollbackOptions, args []string, mgrFilter string) ([]rollbackTarget, []upgrade.Result, error) {
-	if opts.last || opts.runID != "" {
-		return resolveRunRollbackTargets(opts, mgrFilter)
-	}
-
-	var targets []rollbackTarget
-	for _, pkgArg := range args {
-		if opts.to != "" && mgrFilter != "" {
-			// When both -m and --to are explicitly provided, history lookup is optional.
-			targets = append(targets, rollbackTarget{
-				Name:          pkgArg,
-				ID:            pkgArg,
-				Manager:       mgrFilter,
-				TargetVersion: opts.to,
-			})
-			continue
-		}
-
-		item, _, err := history.FindLatestForPackage(mgrFilter, pkgArg)
-		if err != nil {
-			return nil, nil, err
-		}
-		if item == nil {
-			if mgrFilter != "" {
-				return nil, nil, fmt.Errorf("no successful upgrade history found for package %q in manager %q", pkgArg, mgrFilter)
-			}
-			return nil, nil, fmt.Errorf("no successful upgrade history found for package %q (specify -m <manager> and --to <version> to roll back manually)", pkgArg)
-		}
-
-		targetVer := opts.to
-		if targetVer == "" {
-			if isUnknownVersion(item.FromVersion) {
-				return nil, nil, fmt.Errorf("previous version for package %q (%s) is unknown in history; specify --to <version> explicitly", item.ID, item.Manager)
-			}
-			targetVer = item.FromVersion
-		}
-
-		name := item.Name
-		if name == "" {
-			name = item.ID
-		}
-		targets = append(targets, rollbackTarget{
-			Name:          name,
-			ID:            item.ID,
-			Manager:       item.Manager,
-			FromVersion:   item.ToVersion,
-			TargetVersion: targetVer,
-		})
-	}
-	return targets, nil, nil
-}
-
-func resolveRunRollbackTargets(opts rollbackOptions, mgrFilter string) ([]rollbackTarget, []upgrade.Result, error) {
-	var entry *history.Entry
-	if opts.runID != "" {
-		var err error
-		entry, err = history.FindEntry(opts.runID)
-		if err != nil {
-			return nil, nil, err
-		}
-		if entry == nil {
-			return nil, nil, fmt.Errorf("upgrade run %q not found in history", opts.runID)
-		}
-	} else {
-		entries, err := history.LoadAll()
-		if err != nil {
-			return nil, nil, err
-		}
-		for i := len(entries) - 1; i >= 0; i-- {
-			if strings.EqualFold(entries[i].Mode, "rollback") {
-				continue
-			}
-			latest := entries[i]
-			entry = &latest
-			break
-		}
-		if entry == nil {
-			return nil, nil, fmt.Errorf("no upgrade history found")
-		}
-	}
-
-	var targets []rollbackTarget
-	var preFailures []upgrade.Result
-	for _, item := range entry.Items {
-		if !strings.EqualFold(item.Status, string(upgrade.StatusSucceeded)) {
-			continue
-		}
-		if mgrFilter != "" && !strings.EqualFold(item.Manager, mgrFilter) {
-			continue
-		}
-		name := item.Name
-		if name == "" {
-			name = item.ID
-		}
-		if isUnknownVersion(item.FromVersion) {
-			preFailures = append(preFailures, upgrade.Result{
-				Package: pm.PackageUpdate{
-					Name:        name,
-					Id:          item.ID,
-					Version:     item.ToVersion,
-					ManagerName: item.Manager,
-				},
-				Status: upgrade.StatusFailed,
-				Error:  fmt.Errorf("previous version for package %q (%s) is unknown in history; specify --to <version> explicitly", item.ID, item.Manager),
-			})
-			continue
-		}
-		targets = append(targets, rollbackTarget{
-			Name:          name,
-			ID:            item.ID,
-			Manager:       item.Manager,
-			FromVersion:   item.ToVersion,
-			TargetVersion: item.FromVersion,
-		})
-	}
-
-	if len(targets) == 0 && len(preFailures) == 0 {
-		return nil, nil, fmt.Errorf("no succeeded packages found in run %q", entry.RunID)
-	}
-	if len(targets) == 0 && len(preFailures) == 1 {
-		return nil, nil, preFailures[0].Error
-	}
-	return targets, preFailures, nil
-}
-
-func validateRollbackTarget(registry *pm.Registry, t rollbackTarget) error {
-	mgr, exists := registry.GetManager(t.Manager)
-	if !exists {
-		return fmt.Errorf("package manager %q is not registered or supported on this platform", t.Manager)
-	}
-	if registry.IsDisabled(mgr.Name()) {
-		return fmt.Errorf("package manager %q is disabled in configuration", mgr.Name())
-	}
-	if _, ok := mgr.(pm.Rollbackable); !ok {
-		return fmt.Errorf("package manager %q does not support rollback", mgr.Name())
-	}
-	if err := mgr.ValidateID(t.ID); err != nil {
-		return err
-	}
-	if err := pm.ValidateVersion(t.TargetVersion); err != nil {
-		return err
-	}
-	return nil
-}
-
-func renderRollbackDryRun(out io.Writer, registry *pm.Registry, targets []rollbackTarget, preFailures []upgrade.Result, asJSON bool) error {
+func renderRollbackDryRun(out io.Writer, registry *pm.Registry, targets []application.RollbackTarget, preFailures []upgrade.Result, asJSON bool) error {
 	results := append([]upgrade.Result{}, preFailures...)
 	for _, t := range targets {
 		pkgMeta := pm.PackageUpdate{
@@ -396,7 +256,7 @@ func renderRollbackDryRun(out io.Writer, registry *pm.Registry, targets []rollba
 			AvailableVersion: t.TargetVersion,
 			ManagerName:      t.Manager,
 		}
-		if err := validateRollbackTarget(registry, t); err != nil {
+		if err := application.ValidateRollbackTarget(registry, t); err != nil {
 			results = append(results, upgrade.Result{
 				Package: pkgMeta,
 				Status:  upgrade.StatusFailed,
@@ -421,9 +281,4 @@ func renderRollbackDryRun(out io.Writer, registry *pm.Registry, targets []rollba
 	}
 	summary.Render(out)
 	return nil
-}
-
-func isUnknownVersion(v string) bool {
-	trimmed := strings.TrimSpace(v)
-	return trimmed == "" || strings.EqualFold(trimmed, "unknown")
 }

@@ -25,6 +25,8 @@ var (
 	_ pm.BulkUpgrader         = (*AptManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*AptManager)(nil)
 	_ pm.OfflineConfigurable  = (*AptManager)(nil)
+	_ pm.OfflineUpgrader      = (*AptManager)(nil)
+	_ pm.VersionedUpgrader    = (*AptManager)(nil)
 	_ pm.IOConfigurable       = (*AptManager)(nil)
 	_ pm.TimeoutProvider      = (*AptManager)(nil)
 )
@@ -161,7 +163,18 @@ func (a *AptManager) UpgradePackage(ctx context.Context, id string) error {
 	return a.UpgradePackages(ctx, []string{id})
 }
 
+func (a *AptManager) UpgradeTo(ctx context.Context, id, v string) error {
+	if err := pm.ValidateVersion(v); err != nil {
+		return err
+	}
+	return a.upgrade(ctx, []string{id}, v)
+}
+
 func (a *AptManager) UpgradePackages(ctx context.Context, ids []string) error {
+	return a.upgrade(ctx, ids, "")
+}
+
+func (a *AptManager) upgrade(ctx context.Context, ids []string, v string) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -188,6 +201,12 @@ func (a *AptManager) UpgradePackages(ctx context.Context, ids []string) error {
 	}
 
 	args := append([]string{"install", "--only-upgrade", "-y"}, ids...)
+	if v != "" {
+		args[len(args)-1] += "=" + v
+	}
+	if a.offline {
+		args = append(args, "--no-download")
+	}
 	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, a.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("apt upgrade failed for %s: %w", strings.Join(ids, ", "), err)
@@ -318,3 +337,5 @@ func parseAptList(output string) ([]pm.PackageUpdate, error) {
 
 	return updates, nil
 }
+
+func (*AptManager) SupportsOfflineUpgrade() bool { return true }

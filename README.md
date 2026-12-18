@@ -50,6 +50,8 @@ Patchwork automatically detects which package managers are installed on your sys
 
 ## Installation
 
+The shell and PowerShell installers require GitHub CLI for provenance verification or Cosign for verification of the signed release bundle. Without either verifier, installation stops. The explicit `--skip-attestation` or `-SkipAttestation` option lowers protection to checksum verification. Use `--require-attestation` or `-RequireAttestation` to require GitHub CLI.
+
 ### Windows
 
 #### Quick Install (PowerShell)
@@ -173,6 +175,17 @@ The self-update engine automatically:
 
 
 ## Usage
+
+See [Upgrade safety and recovery](docs/upgrade-safety.md) for reviewed plans, lockfiles, advisory disclosure, manager settings and offline limits.
+
+```sh
+pw doctor --verbose
+pw plan -m npm -o updates.json
+pw apply updates.json --dry-run
+pw audit -m npm
+pw export -m npm --lock
+pw diff Patchfile.lock
+```
 
 ### 1. Checking for Updates (`pw check`)
 

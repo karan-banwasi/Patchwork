@@ -75,3 +75,22 @@ func TestDnf_InstallPackage(t *testing.T) {
 		t.Error("expected error for flag injection in version")
 	}
 }
+
+func TestDnf_MultiVersionAndOfflineInstall(t *testing.T) {
+	pkgs := parseDnfInstalled("Installed Packages\nkernel.x86_64   6.8.1-300.fc40   @updates\nkernel.x86_64   6.11.4-200.fc40  @updates\n")
+	if len(pkgs) != 1 || pkgs[0].Version != "6.11.4-200.fc40" {
+		t.Fatalf("expected highest installed kernel version 6.11.4-200.fc40, got %+v", pkgs)
+	}
+
+	mock := &mockProfileRunner{}
+	mgr := NewDnfManager()
+	mgr.exePath = "/usr/bin/dnf"
+	mgr.runner = mock
+	mgr.SetOffline(true)
+	if err := mgr.InstallPackage(context.Background(), "git", ""); err != nil {
+		t.Fatalf("offline InstallPackage failed: %v", err)
+	}
+	if !strings.Contains(strings.Join(mock.ranArgs, " "), "--cacheonly") {
+		t.Errorf("expected --cacheonly on offline dnf install: %v", mock.ranArgs)
+	}
+}
