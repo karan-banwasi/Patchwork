@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -34,15 +34,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout Code
+      - &checkout
+        name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
         
-      - name: Set up Go
+      - &setup-go
+        name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.x'
@@ -68,22 +70,26 @@ jobs:
             exit 1
           fi
           
-      - name: Run go vet
+      - &vet
+        name: Run go vet
         run: go vet ./...
         
-      - name: Run go test
-        if: matrix.os != 'ubuntu-latest'
+      - &unit-tests
+        name: Run go test
+        if: runner.os != 'Linux'
         run: go test -v ./...
 
       - name: Run go test (with race detector & coverage)
         if: matrix.os == 'ubuntu-latest'
         run: go test -v -race -coverprofile=coverage.txt -covermode=atomic ./...
 
-      - name: Run installer script tests
+      - &installer-tests
+        name: Run installer script tests
         if: runner.os != 'Windows'
         run: sh tests/install_test.sh
 
-      - name: Run update-proxy worker tests
+      - &worker-tests
+        name: Run update-proxy worker tests
         working-directory: workers/update-proxy
         run: node --test
 
@@ -121,58 +127,72 @@ jobs:
           upload-release-assets: false
 
   lint:
-    name: Lint (golangci-lint - ${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
+    name: Lint (golangci-lint)
+    runs-on: ubuntu-latest
+    outputs:
+      run_macos: ${{ steps.paths.outputs.run_macos }}
     steps:
       - name: Checkout Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.x'
-          check-latest: true
+      - name: Check whether the PR needs macOS
+        id: paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Include both sides of renames so moving code into docs still runs tests.
+          if git diff --quiet --no-renames "${BASE_SHA}...${HEAD_SHA}" -- . \
+            ':(exclude)*.md' ':(exclude)docs/**' \
+            ':(exclude).github/workflows/scorecard.yml' \
+            ':(exclude).github/workflows/download-stats.yml' \
+            ':(exclude).github/workflows/watch-nix-go.yml'; then
+            echo 'run_macos=false' >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Run golangci-lint
+      - *setup-go
+
+      - name: Install golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          install-only: true
+
+      - name: Lint all platform targets
+        run: |
+          golangci-lint config verify
+          status=0
+          for target in linux/amd64 darwin/arm64 windows/amd64; do
+            echo "::group::Lint $target"
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 golangci-lint run ./... || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   e2e:
     name: CLI E2E (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.x'
-          check-latest: true
+      - *checkout
+      - *setup-go
 
       - name: Generate Windows Resources
         if: runner.os == 'Windows'
         shell: pwsh
         run: go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64,arm64,386 --product-version 0.0.0 --file-version 0.0.0
 
-      - name: Build pw binary (Unix)
+      - &build-unix
+        name: Build pw binary (Unix)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -191,7 +211,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Add-Content -Path $env:GITHUB_PATH -Value $binDir
 
-      - name: Run CLI E2E suite (Unix)
+      - &e2e-unix
+        name: Run CLI E2E suite (Unix)
         if: runner.os != 'Windows'
         shell: bash
         env:
@@ -209,8 +230,23 @@ jobs:
           PATCHWORK_E2E_EXPECTED_VERSION: v0.0.0-e2e
         run: go test -v -tags=e2e -timeout=10m ./tests/e2e/...
 
+  macos:
+    name: Test (macos-latest)
+    needs: lint
+    if: github.event_name != 'pull_request' || needs.lint.outputs.run_macos != 'false'
+    runs-on: macos-latest
+    steps:
+      - *checkout
+      - *setup-go
+      - *vet
+      - *unit-tests
+      - *installer-tests
+      - *worker-tests
+      - *build-unix
+      - *e2e-unix
+
   release:
-    needs: [test, lint, e2e]
+    needs: [test, lint, e2e, macos]
     if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
