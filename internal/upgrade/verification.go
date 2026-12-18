@@ -137,16 +137,17 @@ func (e *Executor) verifyGroup(ctx context.Context, m pm.Manager, items []indexe
 			continue
 		}
 		key := strings.ToLower(i.pkg.Id)
-		actual := installed[key]
+		trimmedActual := strings.TrimSpace(installed[key])
+		actual := trimmedActual
 		expected := i.pkg.AvailableVersion
-		if actual != "" {
-			r.Package.AvailableVersion = actual
+		if trimmedActual != "" && !strings.EqualFold(trimmedActual, "unknown") {
+			r.Package.AvailableVersion = trimmedActual
 		}
 		requiresExact := plan.RequiresExact(i.pkg)
 		switch {
 		case err != nil:
 			r.Error = fmt.Errorf("cannot verify %s: %w", i.pkg.Id, err)
-		case strings.TrimSpace(actual) == "" || strings.EqualFold(strings.TrimSpace(actual), "unknown"):
+		case trimmedActual == "" || strings.EqualFold(trimmedActual, "unknown"):
 			r.Error = fmt.Errorf("cannot verify installed version of %s", i.pkg.Id)
 		case expected != "":
 			cmp := version.Compare(m.Name(), actual, expected)

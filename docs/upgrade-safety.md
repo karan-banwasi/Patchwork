@@ -56,6 +56,39 @@ Use canonical manager names in the configuration file opened with `pw config edi
 
 An explicit or global fetch timeout overrides a manager timeout. Retries apply only to failed discovery with no results, with exponential backoff and a shared timeout. The range is zero to five. Ordering rules serialize affected execution phases. A failed prerequisite blocks its dependents. Cycles and conflicts with deferred upgrades are rejected. The native manager continues to resolve package dependencies.
 
+## Manager capability matrix
+
+This matrix reflects the static capabilities exposed by each driver (regenerate with `go test ./cmd -run TestCapabilityMatrixDocumentationUpToDate -update`). Run `pw doctor --capabilities` to inspect capabilities alongside host availability.
+
+<!-- BEGIN CAPABILITY MATRIX -->
+| Manager | Platforms | Exact Upgrade | Install | Rollback | Bulk | Offline Upgrade | Inventory | Advisories | May Elevate |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `apt` | Linux | Yes | Yes | Yes | Yes | Yes | Yes | No | Yes |
+| `asdf` | macOS, Linux, Windows | Yes | Yes | Yes | No | No | Yes | No | No |
+| `brew` | macOS, Linux | No | Yes | No | Yes | No | Yes | No | No |
+| `bun` | macOS, Linux, Windows | Yes | Yes | Yes | Yes | No | Yes | OSV (npm) | No |
+| `cargo` | macOS, Linux, Windows | Yes | Yes | Yes | Yes | Yes | Yes | OSV (crates.io) | No |
+| `choco` | Windows | Yes | Yes | Yes | Yes | No | Yes | No | Yes |
+| `dnf` | Linux | Yes | Yes | Yes | Yes | Yes | Yes | Native | Yes |
+| `dotnet` | macOS, Linux, Windows | Yes | Yes | Yes | No | No | Yes | OSV (NuGet) | No |
+| `flatpak` | Linux | No | Yes | No | Yes | No | Yes | No | Yes |
+| `gem` | macOS, Linux, Windows | Yes | Yes | Yes | Yes | No | Yes | OSV (RubyGems) | No |
+| `mas` | macOS | No | Yes | No | Yes | No | Yes | No | No |
+| `mise` | macOS, Linux, Windows | No | Yes | Yes | Yes | No | Yes | No | No |
+| `npm` | macOS, Linux, Windows | Yes | Yes | Yes | Yes | Yes | Yes | OSV (npm) | No |
+| `pacman` | Linux | No | Yes | No | Yes | No | Yes | No | Yes |
+| `pipx` | macOS, Linux, Windows | No | Yes | Yes | No | No | Yes | OSV (PyPI) | No |
+| `pnpm` | macOS, Linux, Windows | Yes | Yes | Yes | Yes | Yes | Yes | OSV (npm) | No |
+| `psresource` | macOS, Linux, Windows | Yes | Yes | Yes | Yes | No | Yes | No | No |
+| `rustup` | macOS, Linux, Windows | No | Yes | Yes | Yes | No | Yes | No | No |
+| `scoop` | Windows | No | Yes | Yes | Yes | No | Yes | No | No |
+| `snap` | Linux | No | Yes | Yes | Yes | No | Yes | No | Yes |
+| `uv` | macOS, Linux, Windows | Yes | Yes | Yes | No | Yes | Yes | OSV (PyPI) | No |
+| `vscode` | macOS, Linux, Windows | Yes | Yes | Yes | Yes | No | Yes | No | No |
+| `winget` | Windows | Yes | Yes | Yes | No | No | Yes | No | Yes |
+| `zypper` | Linux | Yes | Yes | Yes | Yes | No | Yes | No | Yes |
+<!-- END CAPABILITY MATRIX -->
+
 ## Operational limits
 
 - Offline upgrades use the cache-only options of APT, DNF, npm, pnpm, Cargo or uv. Other managers cannot execute offline upgrades. Offline discovery and upgrade support differ. A manager's offline option cannot sandbox arbitrary build scripts. Use OS network controls for isolation.

@@ -737,6 +737,7 @@ func TestExecutorVerificationEvidence(t *testing.T) {
 		{"unknown", "", "unknown", false, "cannot verify"},
 		{"blank", "", "", false, "cannot verify"},
 		{"padded unknown", "", " UNKNOWN ", false, "cannot verify"},
+		{"padded unknown preserves expected", "2.0", " UNKNOWN ", false, "cannot verify"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &observedVersionManager{actual: tc.actual}
@@ -749,8 +750,13 @@ func TestExecutorVerificationEvidence(t *testing.T) {
 				if s.Succeeded != 1 {
 					t.Fatalf("expected success: %+v", s)
 				}
-			} else if s.Failed != 1 || s.Succeeded != 0 || s.Results[0].Error == nil || !strings.Contains(s.Results[0].Error.Error(), tc.wantError) {
-				t.Fatalf("expected failure containing %q: %+v", tc.wantError, s)
+			} else {
+				if s.Failed != 1 || s.Succeeded != 0 || s.Results[0].Error == nil || !strings.Contains(s.Results[0].Error.Error(), tc.wantError) {
+					t.Fatalf("expected failure containing %q: %+v", tc.wantError, s)
+				}
+				if tc.wantError == "cannot verify" && s.Results[0].Package.AvailableVersion != tc.expected {
+					t.Fatalf("expected AvailableVersion preserved as %q on unverifiable result, got %q", tc.expected, s.Results[0].Package.AvailableVersion)
+				}
 			}
 		})
 	}
