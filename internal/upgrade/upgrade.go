@@ -110,8 +110,22 @@ func (s Summary) Render(out io.Writer) {
 
 // Plan encapsulates an ordered sequence of targets and any skipped packages.
 type Plan struct {
-	Targets []pm.PackageUpdate
-	Skipped []Result
+	Targets      []pm.PackageUpdate
+	Skipped      []Result
+	RequireExact bool
+	ExactTargets map[string]bool
+}
+
+func exactTargetKey(p pm.PackageUpdate) string {
+	return strings.ToLower(strings.TrimSpace(p.ManagerName)) + ":" + strings.ToLower(strings.TrimSpace(p.Id))
+}
+
+// RequiresExact reports whether pkg must be upgraded to its exact approved AvailableVersion.
+func (p *Plan) RequiresExact(pkg pm.PackageUpdate) bool {
+	if p == nil {
+		return false
+	}
+	return p.RequireExact || p.ExactTargets[exactTargetKey(pkg)]
 }
 
 // NewPlan constructs an upgrade Plan with targets ordered according to registry deferral rules.
@@ -298,7 +312,7 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 				if dependencyFailed(g, e.Registry, targetResults) {
 					continue
 				}
-				e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults)
+				e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults, plan)
 			}
 		} else {
 			limit := len(phase1Groups)
@@ -328,7 +342,7 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 
 					var outBuf, errBuf bytes.Buffer
 					// Parallel buffered groups must not share interactive stdin while prompts are buffered.
-					e.executeManagerGroup(ctx, grp.items, nil, &outBuf, &errBuf, stdout, stderr, targetResults)
+					e.executeManagerGroup(ctx, grp.items, nil, &outBuf, &errBuf, stdout, stderr, targetResults, plan)
 
 					ioMu.Lock()
 					defer ioMu.Unlock()
@@ -353,7 +367,7 @@ func (e *Executor) Execute(ctx context.Context, plan *Plan) Summary {
 			markGroupCanceled(g.items, ctx.Err(), targetResults)
 			continue
 		}
-		e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults)
+		e.executeManagerGroup(ctx, g.items, e.Stdin, stdout, stderr, stdout, stderr, targetResults, plan)
 	}
 
 	results = append(results, targetResults...)
@@ -382,12 +396,17 @@ func (e *Executor) executeManagerGroup(
 	restoreOut io.Writer,
 	restoreErr io.Writer,
 	targetResults []Result,
+	plan *Plan,
 ) {
 	if len(items) > 0 && e.Registry != nil {
 		m, _ := e.Registry.GetManager(items[0].pkg.ManagerName)
-		if _, ok := m.(pm.Lister); ok && (!e.Registry.Offline || pm.CanUpgradeOffline(m)) {
-			defer e.verifyGroup(ctx, m, items, targetResults, errOut)
-			ctx = pm.WithBulkInventory(ctx, func(c context.Context) (map[string]string, error) { return Inventory(c, e.Registry, m) }, groupVersions(items))
+		_, isLister := m.(pm.Lister)
+		_, isVerifier := m.(pm.VerificationInventory)
+		if (isLister || isVerifier) && (!e.Registry.Offline || pm.CanUpgradeOffline(m)) {
+			defer e.verifyGroup(ctx, m, items, targetResults, errOut, plan)
+			ctx = pm.WithBulkInventory(ctx, func(c context.Context) (map[string]string, error) {
+				return VerifyInventory(c, e.Registry, m, groupPackageList(items))
+			}, groupVersions(items))
 		}
 	}
 	for i := 0; i < len(items); i++ {
@@ -436,12 +455,15 @@ func (e *Executor) executeManagerGroup(
 		detailed, isDetailed := mgr.(pm.DetailedBulkUpgrader)
 		bulk, isBulk := mgr.(pm.BulkUpgrader)
 		exact, versioned := mgr.(pm.VersionedUpgrader)
-		if !versioned && (isDetailed || isBulk) {
+		if !plan.RequiresExact(pkg) && (isDetailed || isBulk) {
 			var batchItems []indexedTarget
 			var batchIDs []string
 			j := i
 			for ; j < len(items); j++ {
 				if vErr := mgr.ValidateID(items[j].pkg.Id); vErr != nil {
+					break
+				}
+				if plan.RequiresExact(items[j].pkg) {
 					break
 				}
 				batchItems = append(batchItems, items[j])

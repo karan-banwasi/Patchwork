@@ -33,7 +33,7 @@ const listPSResourceScript = psResourceInstalledPreamble + `
     foreach ($pkg in $installed) {
         $list += [PSCustomObject]@{
             Name    = [string]$pkg.Name
-            Version = [string]$pkg.Version
+            Version = if ($pkg.Prerelease) { "$($pkg.Version)-$($pkg.Prerelease)" } else { [string]$pkg.Version }
         }
     }
     if ($list.Count -gt 0) {
@@ -138,7 +138,11 @@ func (p *PSResourceManager) InstallPackage(ctx context.Context, id, version stri
 		trustFlag = " -TrustRepository"
 	}
 	if version != "" {
-		scriptBlock = fmt.Sprintf("& { param([string]$n, [string]$v) $ErrorActionPreference = 'Stop'; try { Install-PSResource -Name $n -Version $v -Scope CurrentUser%s -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }", trustFlag)
+		preFlag := ""
+		if strings.Contains(version, "-") {
+			preFlag = " -Prerelease"
+		}
+		scriptBlock = fmt.Sprintf("& { param([string]$n, [string]$v) $ErrorActionPreference = 'Stop'; try { Install-PSResource -Name $n -Version $v -Scope CurrentUser%s%s -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }", preFlag, trustFlag)
 		args = []string{"-NoProfile", "-NonInteractive", "-Command", scriptBlock, id, version}
 	} else {
 		scriptBlock = fmt.Sprintf("& { param([string]$n) $ErrorActionPreference = 'Stop'; try { Install-PSResource -Name $n -Scope CurrentUser%s -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 } }", trustFlag)
@@ -167,11 +171,4 @@ func (p *PSResourceManager) InstallPackage(ctx context.Context, id, version stri
 		return fmt.Errorf("psresource install failed for %s: %w", id, err)
 	}
 	return nil
-}
-
-func (p *PSResourceManager) UpgradeTo(ctx context.Context, id, v string) error {
-	if err := pm.ValidateVersion(v); err != nil {
-		return err
-	}
-	return p.InstallPackage(ctx, id, v)
 }

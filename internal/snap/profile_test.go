@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
 
 type mockProfileRunner struct {
@@ -83,5 +85,22 @@ func TestSnap_InstallPackage(t *testing.T) {
 	}
 	if err := mgr.InstallPackage(context.Background(), "firefox", "--classic"); err == nil {
 		t.Error("expected error for flag injection in version")
+	}
+}
+
+func TestSnap_InstalledVersionsSupportsRevision(t *testing.T) {
+	mgr := NewSnapManager()
+	mgr.exePath = "/usr/bin/snap"
+	mgr.runner = &mockProfileRunner{
+		stdout: "Name   Version   Rev   Tracking       Publisher  Notes\ncode   1.95.0    175   latest/stable  vscode     classic\n",
+	}
+	vers, err := mgr.InstalledVersions(context.Background(), []pm.PackageUpdate{
+		{Id: "code", Version: "1.95.0-rev.174", AvailableVersion: "1.95.0-rev.175"},
+	})
+	if err != nil {
+		t.Fatalf("InstalledVersions failed: %v", err)
+	}
+	if vers["code"] != "1.95.0-rev.175" {
+		t.Fatalf("expected revision-qualified version 1.95.0-rev.175, got %+v", vers)
 	}
 }

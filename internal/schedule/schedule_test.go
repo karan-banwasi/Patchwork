@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -606,5 +607,56 @@ func TestCronRejectsInexactIntervalsAndDisableFailure(t *testing.T) {
 	}}}
 	if s.Disable(context.Background()) == nil {
 		t.Fatal("ignored failed crontab write")
+	}
+}
+
+func TestLinuxCrontabLocaleEmptyAndOrphanServiceCleanup(t *testing.T) {
+	ctx := context.Background()
+
+	// Non-English empty crontab exit 1 and empty-stderr exit 1 succeed.
+	for _, stderrMsg := range []string{"", "pas de crontab pour user\n", "keine Crontab fuer user\n"} {
+		s := Scheduler{HomeDir: t.TempDir(), GOOS: "linux", Runner: &mockRunner{fn: func(_ context.Context, n string, a []string, _ string, _, e io.Writer) error {
+			if n == "crontab" && a[0] == "-l" {
+				_, _ = io.WriteString(e, stderrMsg)
+				return errors.New("exit status 1")
+			}
+			return nil
+		}}}
+		out, err := s.readCrontab(ctx)
+		if err != nil || out != "" {
+			t.Fatalf("stderr %q expected empty crontab, got out=%q err=%v", stderrMsg, out, err)
+		}
+	}
+
+	// Permission denied on exit 1 must still fail.
+	denied := Scheduler{HomeDir: t.TempDir(), GOOS: "linux", Runner: &mockRunner{fn: func(_ context.Context, _ string, _ []string, _ string, _, e io.Writer) error {
+		_, _ = io.WriteString(e, "crontab: permission denied")
+		return errors.New("exit status 1")
+	}}}
+	if _, err := denied.readCrontab(ctx); err == nil {
+		t.Fatal("expected permission denied crontab -l to fail")
+	}
+
+	// Orphaned .service file removed & exec.ErrNotFound crontab without systemd succeeds cleanly.
+	home := t.TempDir()
+	unitDir := filepath.Join(home, ".config", "systemd", "user")
+	if err := os.MkdirAll(unitDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(unitDir, systemdServiceName)
+	if err := os.WriteFile(orphan, []byte("[Service]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := Scheduler{HomeDir: home, GOOS: "linux", Runner: &mockRunner{fn: func(_ context.Context, n string, _ []string, _ string, _, _ io.Writer) error {
+		if n == "crontab" {
+			return exec.ErrNotFound
+		}
+		return errors.New("no systemd")
+	}}}
+	if err := s.disableLinux(ctx); err != nil {
+		t.Fatalf("expected disableLinux to clean orphan service and tolerate missing crontab, got %v", err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("expected orphaned .service removed, stat err=%v", err)
 	}
 }

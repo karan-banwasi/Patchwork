@@ -25,6 +25,8 @@ var (
 	_ pm.BulkUpgrader         = (*AptManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*AptManager)(nil)
 	_ pm.OfflineConfigurable  = (*AptManager)(nil)
+	_ pm.OfflineUpgrader      = (*AptManager)(nil)
+	_ pm.VersionedUpgrader    = (*AptManager)(nil)
 	_ pm.IOConfigurable       = (*AptManager)(nil)
 	_ pm.TimeoutProvider      = (*AptManager)(nil)
 )

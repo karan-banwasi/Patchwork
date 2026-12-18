@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	_ pm.Lister    = (*WingetManager)(nil)
-	_ pm.Installer = (*WingetManager)(nil)
+	_ pm.Lister                = (*WingetManager)(nil)
+	_ pm.VerificationInventory = (*WingetManager)(nil)
+	_ pm.Installer             = (*WingetManager)(nil)
 )
 
 func (w *WingetManager) resolveExe() (string, error) {
@@ -71,8 +72,92 @@ func (w *WingetManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackag
 	return pkgs, nil
 }
 
+// InstalledVersions resolves installed versions for specific Winget target IDs using
+// exact `--id <id> --exact` queries so long IDs avoid full-list truncation mismatches.
+func (w *WingetManager) InstalledVersions(ctx context.Context, targets []pm.PackageUpdate) (map[string]string, error) {
+	if len(targets) == 0 {
+		pkgs, err := w.ListInstalled(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make(map[string]string, len(pkgs))
+		for _, p := range pkgs {
+			out[strings.ToLower(p.ID)] = p.Version
+		}
+		return out, nil
+	}
+
+	exe, err := w.resolveExe()
+	if err != nil {
+		return nil, err
+	}
+	runner := w.runner
+	if runner == nil {
+		runner = pm.ExecRunner{}
+	}
+
+	out := make(map[string]string, len(targets))
+	seen := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		key := strings.ToLower(strings.TrimSpace(t.Id))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if err := w.ValidateID(t.Id); err != nil {
+			continue
+		}
+
+		args := []string{"list", "--id", t.Id, "--exact"}
+		if w.AcceptAgreements {
+			args = append(args, "--accept-source-agreements")
+		}
+		var stdout, stderr bytes.Buffer
+		runErr := runner.Run(ctx, exe, args, nil, &stdout, &stderr)
+		outputStr := stdout.String()
+		stderrStr := strings.TrimSpace(stderr.String())
+		if strings.Contains(outputStr, "No installed package found matching input criteria.") ||
+			strings.Contains(outputStr, "No packages found") {
+			continue
+		}
+		pkgs, parseErr := parseWingetTargetedListOutput(outputStr)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if runErr != nil && len(pkgs) == 0 {
+			errMsg := fmt.Sprintf("winget list failed for %s: %v", t.Id, runErr)
+			if stderrStr != "" {
+				errMsg += fmt.Sprintf(" (stderr: %s)", stderrStr)
+			} else if strings.TrimSpace(outputStr) != "" {
+				errMsg += fmt.Sprintf(" (stdout: %s)", strings.TrimSpace(outputStr))
+			}
+			return nil, fmt.Errorf("%s", errMsg)
+		}
+		for _, p := range pkgs {
+			exactMatch := strings.EqualFold(p.ID, t.Id)
+			prefixMatch := false
+			if strings.HasSuffix(p.ID, "\u2026") {
+				prefix := strings.ToLower(strings.TrimSuffix(p.ID, "\u2026"))
+				prefixMatch = prefix != "" && strings.HasPrefix(key, prefix)
+			}
+			if exactMatch || prefixMatch {
+				out[key] = p.Version
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 func parseWingetListOutput(output string) ([]pm.InstalledPackage, error) {
-	rows, err := parseWingetTable(output, false)
+	return parseWingetRowsToInstalled(parseWingetTable(output, false))
+}
+
+func parseWingetTargetedListOutput(output string) ([]pm.InstalledPackage, error) {
+	return parseWingetRowsToInstalled(parseWingetTableWithOptions(output, false, true))
+}
+
+func parseWingetRowsToInstalled(rows []wingetTableRow, err error) ([]pm.InstalledPackage, error) {
 	if err != nil {
 		return nil, err
 	}

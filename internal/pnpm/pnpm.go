@@ -20,7 +20,9 @@ var (
 	_ pm.BulkUpgrader         = (*PnpmManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*PnpmManager)(nil)
 	_ pm.IOConfigurable       = (*PnpmManager)(nil)
+	_ pm.VersionedUpgrader    = (*PnpmManager)(nil)
 	_ pm.OfflineConfigurable  = (*PnpmManager)(nil)
+	_ pm.OfflineUpgrader      = (*PnpmManager)(nil)
 	_ pm.NetworkDependent     = (*PnpmManager)(nil)
 )
 

@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
 
 type mockProfileRunner struct {
@@ -87,5 +89,35 @@ func TestRustup_InstallPackage(t *testing.T) {
 	}
 	if err := mgr.InstallPackage(context.Background(), "stable", "--force"); err == nil {
 		t.Error("expected error for flag injection in version")
+	}
+}
+
+func TestRustup_InstalledVersions(t *testing.T) {
+	mgr := NewRustupManager()
+	mgr.exePath = "/usr/local/bin/rustup"
+	mgr.runner = &mockProfileRunner{
+		stdout: "stable-x86_64-unknown-linux-gnu - Up to date : 1.85.0 (4d91de4e4 2025-02-17)\n" +
+			"nightly-x86_64-unknown-linux-gnu - Update available : 1.87.0-nightly (2025-02-20) -> 1.87.0-nightly (2025-02-21)\n",
+		err: errors.New("exit status 100"),
+	}
+	versions, err := mgr.InstalledVersions(context.Background(), []pm.PackageUpdate{
+		{Id: "stable-x86_64-unknown-linux-gnu", AvailableVersion: "1.85.0"},
+		{Id: "nightly-x86_64-unknown-linux-gnu", AvailableVersion: "1.87.0-nightly.20250221"},
+	})
+	if err != nil {
+		t.Fatalf("InstalledVersions failed: %v", err)
+	}
+	if versions["stable-x86_64-unknown-linux-gnu"] != "1.85.0" || versions["nightly-x86_64-unknown-linux-gnu"] != "1.87.0-nightly.20250220" {
+		t.Fatalf("unexpected versions: %+v", versions)
+	}
+
+	mgr.SetOffline(true)
+	mgr.runner = &mockProfileRunner{stdout: "stable-x86_64-unknown-linux-gnu (default)\n"}
+	offlineVers, err := mgr.InstalledVersions(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("offline InstalledVersions failed: %v", err)
+	}
+	if _, ok := offlineVers["stable-x86_64-unknown-linux-gnu"]; !ok {
+		t.Fatalf("expected offline InstalledVersions to report installed toolchain, got %+v", offlineVers)
 	}
 }

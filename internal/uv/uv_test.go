@@ -111,7 +111,9 @@ func TestOfflineUpgradeArguments(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	m := NewUvManager()
 	m.SetOffline(true)
+	var calls [][]string
 	m.runner = &mockRunner{runFunc: func(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
+		calls = append(calls, append([]string(nil), args...))
 		if !strings.Contains(strings.Join(args, " "), "--offline") {
 			t.Errorf("missing --offline: %v", args)
 		}
@@ -122,5 +124,8 @@ func TestOfflineUpgradeArguments(t *testing.T) {
 	}
 	if err := m.UpgradeTo(t.Context(), "demo", "1.2.3"); err != nil {
 		t.Fatal(err)
+	}
+	if len(calls) != 2 || len(calls[1]) < 3 || calls[1][0] != "tool" || calls[1][1] != "upgrade" || calls[1][2] != "demo==1.2.3" {
+		t.Fatalf("expected UpgradeTo to use `uv tool upgrade demo==1.2.3 --offline`, got calls=%v", calls)
 	}
 }

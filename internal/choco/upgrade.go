@@ -14,6 +14,7 @@ import (
 var (
 	_ pm.DetailedBulkUpgrader = (*ChocoManager)(nil)
 	_ pm.BulkUpgrader         = (*ChocoManager)(nil)
+	_ pm.VersionedUpgrader    = (*ChocoManager)(nil)
 
 	chocoSuccessRegex     = regexp.MustCompile(`(?i)(?:the\s+upgrade\s+of\s+([^\s]+)\s+was\s+successful|([^\s]+)\s+v[^\s]+\s+was\s+installed\s+successfully|([^\s]+)\s+v[^\s]+\s+is\s+the\s+latest\s+version\s+available)`)
 	chocoFailBodyRegex    = regexp.MustCompile(`(?i)the\s+upgrade\s+of\s+([^\s]+)\s+was\s+NOT\s+successful`)
@@ -151,6 +152,9 @@ func (c *ChocoManager) UpgradeTo(ctx context.Context, id, v string) error {
 		return err
 	}
 	if len(res) != 1 || !res[0].Succeeded {
+		if len(res) == 1 && res[0].Error != nil {
+			return fmt.Errorf("choco could not upgrade %s to %s: %w", id, v, res[0].Error)
+		}
 		return fmt.Errorf("choco could not upgrade %s to %s", id, v)
 	}
 	return nil

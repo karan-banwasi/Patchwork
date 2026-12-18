@@ -36,9 +36,6 @@ func (p *PnpmManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage,
 
 	var stdout, stderr bytes.Buffer
 	args := []string{"list", "-g", "--depth=0", "--json"}
-	if p.offline {
-		args = append(args, "--offline")
-	}
 	if err := runner.Run(ctx, exe, args, nil, &stdout, &stderr); err != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if isPnpmNoPkgManifest(errMsg) {

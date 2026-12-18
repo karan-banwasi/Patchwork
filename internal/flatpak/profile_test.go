@@ -7,6 +7,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
 
 type mockProfileRunner struct {
@@ -111,5 +113,25 @@ func TestFlatpak_ListInstalledPreservesEmptyVersionTrailingTab(t *testing.T) {
 	}
 	if pkgs[1].ID != "org.mozilla.firefox" || pkgs[1].Name != "Mozilla Firefox" || pkgs[1].Version != "120.0" {
 		t.Errorf("expected multi-word name and version parsed cleanly, got %+v", pkgs[1])
+	}
+}
+
+func TestFlatpak_InstalledVersionsIncludesRuntimes(t *testing.T) {
+	mock := &mockProfileRunner{stdout: "org.freedesktop.Platform\t24.08\norg.mozilla.firefox\t133.0\n"}
+	mgr := NewFlatpakManager()
+	mgr.exePath = "/usr/bin/flatpak"
+	mgr.runner = mock
+
+	vers, err := mgr.InstalledVersions(context.Background(), []pm.PackageUpdate{{Id: "org.freedesktop.Platform"}})
+	if err != nil {
+		t.Fatalf("InstalledVersions failed: %v", err)
+	}
+	if vers["org.freedesktop.Platform"] != "24.08" || vers["org.mozilla.firefox"] != "133.0" {
+		t.Fatalf("unexpected versions: %+v", vers)
+	}
+	for _, a := range mock.ranArgs {
+		if a == "--app" {
+			t.Fatalf("InstalledVersions must not pass --app so runtimes are verified: %v", mock.ranArgs)
+		}
 	}
 }

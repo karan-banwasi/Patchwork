@@ -106,10 +106,3 @@ func (u *UvManager) InstallPackage(ctx context.Context, id, version string) erro
 	}
 	return nil
 }
-
-func (m *UvManager) UpgradeTo(ctx context.Context, id, v string) error {
-	if err := pm.ValidateVersion(v); err != nil {
-		return err
-	}
-	return m.InstallPackage(ctx, id, v)
-}

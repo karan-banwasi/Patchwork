@@ -65,6 +65,12 @@ type Lister interface {
 	ListInstalled(ctx context.Context) ([]InstalledPackage, error)
 }
 
+// VerificationInventory resolves installed versions specifically for post-upgrade verification
+// when ListInstalled omits targets (e.g. runtimes) or formatting metadata (e.g. revisions).
+type VerificationInventory interface {
+	InstalledVersions(ctx context.Context, targets []PackageUpdate) (map[string]string, error)
+}
+
 // Installer is an optional interface implemented by managers that can install a package by ID and optional version.
 type Installer interface {
 	InstallPackage(ctx context.Context, id, version string) error

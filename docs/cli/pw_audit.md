@@ -13,9 +13,11 @@ pw audit [flags]
 ### Options
 
 ```
-  -h, --help             help for audit
-      --json             Print JSON results
-  -m, --manager string   Limit disclosure to one manager
+  -h, --help               help for audit
+      --json               Print JSON results
+  -m, --manager string     Limit disclosure to one manager
+      --offline            Disable network access
+      --timeout duration   Per-package-manager timeout (e.g. 30s, 2m)
 ```
 
 ### Options inherited from parent commands

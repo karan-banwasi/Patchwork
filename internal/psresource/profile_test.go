@@ -86,3 +86,19 @@ func TestPSResource_InstallPackage(t *testing.T) {
 		t.Error("expected error for flag injection in version")
 	}
 }
+
+func TestPSResource_ListAndInstallPrerelease(t *testing.T) {
+	if !strings.Contains(listPSResourceScript, "$pkg.Prerelease") {
+		t.Fatalf("expected listPSResourceScript to format prerelease suffix, got:\n%s", listPSResourceScript)
+	}
+	mock := &mockProfileRunner{}
+	mgr := NewPSResourceManager()
+	mgr.runner = mock
+	if err := mgr.InstallPackage(context.Background(), "Pester", "5.6.0-rc1"); err != nil {
+		t.Fatalf("InstallPackage prerelease failed: %v", err)
+	}
+	joined := strings.Join(mock.ranArgs, " ")
+	if !strings.Contains(joined, "-Prerelease") {
+		t.Errorf("expected -Prerelease for prerelease version, got: %v", mock.ranArgs)
+	}
+}

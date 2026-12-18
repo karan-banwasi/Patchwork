@@ -23,21 +23,34 @@ type SavedPlan struct {
 
 func key(p pm.PackageUpdate) string { return strings.ToLower(p.ManagerName + ":" + p.Id) }
 func NewPlan(r *pm.Registry, c *config.Config, updates []pm.PackageUpdate) (SavedPlan, error) {
+	var excludes []string
+	var level string
+	if c != nil {
+		excludes = c.Defaults.Exclude
+		level = c.Defaults.Level
+	}
+	return NewPlanWithOptions(r, c, updates, excludes, level)
+}
+
+// NewPlanWithOptions validates and builds a SavedPlan using explicit exclusion and semver level policies.
+func NewPlanWithOptions(r *pm.Registry, c *config.Config, updates []pm.PackageUpdate, excludes []string, level string) (SavedPlan, error) {
 	plan := SavedPlan{Schema: upgrade.CurrentSchemaVersion, Platform: runtime.GOOS + "/" + runtime.GOARCH, Created: time.Now().UTC(), Targets: []pm.PackageUpdate{}}
-	allowed, _, err := upgrade.FilterPolicies(updates, c.Defaults.Exclude, c.Defaults.Level)
+	allowed, _, err := upgrade.FilterPolicies(updates, excludes, level)
 	if err != nil {
 		return plan, err
 	}
 	for _, p := range allowed {
-		if _, blocked := c.MatchPin(p.ManagerName, p.Id, p.Name, p.AvailableVersion); blocked {
-			continue
+		if c != nil {
+			if _, blocked := c.MatchPin(p.ManagerName, p.Id, p.Name, p.AvailableVersion); blocked {
+				continue
+			}
 		}
 		if UnknownVersion(p.Version) || !version.IsUpgrade(p.ManagerName, p.Version, p.AvailableVersion) {
 			return plan, fmt.Errorf("no verifiable upgrade for %s", key(p))
 		}
 		plan.Targets = append(plan.Targets, p)
 	}
-	return plan, upgrade.ValidateTargets(r, plan.Targets, c, c.Defaults.Level, false, true)
+	return plan, upgrade.ValidateTargets(r, plan.Targets, c, level, false, true)
 }
 
 // Revalidate only executes targets independently rediscovered from the manager.
@@ -50,8 +63,18 @@ func Revalidate(ctx context.Context, r *pm.Registry, c *config.Config, data []by
 	if saved.Schema != upgrade.CurrentSchemaVersion || saved.Platform != runtime.GOOS+"/"+runtime.GOARCH || saved.Targets == nil {
 		return nil, fmt.Errorf("unsupported plan format or platform")
 	}
-	if err := upgrade.ValidateTargets(r, saved.Targets, c, c.Defaults.Level, false, true); err != nil {
+	var defaultLevel string
+	if c != nil {
+		defaultLevel = c.Defaults.Level
+	}
+	if err := upgrade.ValidateTargets(r, saved.Targets, c, defaultLevel, false, true); err != nil {
 		return nil, err
+	}
+	targetsByMgr := map[string][]pm.PackageUpdate{}
+	for _, p := range saved.Targets {
+		if m, ok := r.GetManager(p.ManagerName); ok {
+			targetsByMgr[m.Name()] = append(targetsByMgr[m.Name()], p)
+		}
 	}
 	seen := map[string]bool{}
 	inventory := map[string]map[string]string{}
@@ -64,7 +87,7 @@ func Revalidate(ctx context.Context, r *pm.Registry, c *config.Config, data []by
 		seen[key(p)] = true
 		m, _ := r.GetManager(p.ManagerName)
 		if inventory[m.Name()] == nil {
-			list, err := upgrade.Inventory(ctx, r, m)
+			list, err := upgrade.VerifyInventory(ctx, r, m, targetsByMgr[m.Name()])
 			if err != nil {
 				return nil, err
 			}
@@ -105,5 +128,7 @@ func Revalidate(ctx context.Context, r *pm.Registry, c *config.Config, data []by
 	if len(checked.Targets) != len(pending) {
 		return nil, fmt.Errorf("policy changed; regenerate plan")
 	}
-	return upgrade.NewPlan(r, checked.Targets, nil), nil
+	execPlan := upgrade.NewPlan(r, checked.Targets, nil)
+	execPlan.RequireExact = true
+	return execPlan, nil
 }

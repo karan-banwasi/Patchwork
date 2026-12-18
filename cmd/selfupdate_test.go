@@ -2192,3 +2192,66 @@ func TestPassiveSelfUpdateNotice_Proxy(t *testing.T) {
 		}
 	})
 }
+
+func TestSelfUpdate_UpToDateSkipsLockAndCleansMarkedWindowsBackups(t *testing.T) {
+	if os.Geteuid() != 0 {
+		roDir := t.TempDir()
+		exePath := filepath.Join(roDir, "pw")
+		if err := os.WriteFile(exePath, []byte("current"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roDir, 0555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0755) })
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(ghRelease{TagName: "v2.0.0"})
+		}))
+		defer srv.Close()
+
+		var out bytes.Buffer
+		err := performSelfUpdate(context.Background(), srv.Client(), srv.URL, "v2.0.0", "linux", "amd64", exePath, selfUpdateOptions{}, &out)
+		if err != nil {
+			t.Fatalf("expected up-to-date self-update on read-only dir without lock to succeed, got: %v", err)
+		}
+		entries, _ := os.ReadDir(roDir)
+		if len(entries) != 1 || entries[0].Name() != "pw" {
+			t.Fatalf("expected no lock files created in exe dir, got %v", entries)
+		}
+	}
+
+	// Verify lock path lives in private cache dir rather than exeDir.
+	t.Setenv("PATCHWORK_CACHE", filepath.Join(t.TempDir(), "cache", "completions.json"))
+	lp, err := selfUpdateLockPath("/usr/local/bin/pw")
+	if err != nil || !strings.Contains(lp, filepath.Join("cache", "locks", "selfupdate-")) {
+		t.Fatalf("unexpected lock path: %q, err=%v", lp, err)
+	}
+
+	// Verify Windows stale backup cleanup removes only marked backup dirs safely.
+	winDir := t.TempDir()
+	marked := filepath.Join(winDir, selfUpdateBackupPrefix+"old")
+	if err := os.MkdirAll(marked, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(marked, selfUpdateBackupMarker), []byte("pw"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(marked, "pw.exe"), []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	unmarked := filepath.Join(winDir, selfUpdateBackupPrefix+"user")
+	if err := os.MkdirAll(unmarked, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unmarked, "pw.exe"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanupStaleWindowsBackups(winDir)
+	if _, err := os.Stat(marked); !os.IsNotExist(err) {
+		t.Fatalf("expected marked stale backup dir removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(unmarked, "pw.exe")); err != nil {
+		t.Fatalf("expected unmarked dir untouched, stat err=%v", err)
+	}
+}

@@ -41,7 +41,12 @@ func (d *DnfManager) RollbackPackage(ctx context.Context, id, targetVersion stri
 		stderr = io.Discard
 	}
 
-	runExe, runArgs := pm.WrapSudo(exe, []string{"downgrade", "-y", id + "-" + targetVersion})
+	args := []string{"downgrade", "-y"}
+	if d.offline {
+		args = append(args, "--cacheonly")
+	}
+	args = append(args, id+"-"+targetVersion)
+	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, d.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("dnf rollback failed for %s-%s: %w", id, targetVersion, err)
 	}

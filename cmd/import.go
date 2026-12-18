@@ -14,6 +14,7 @@ import (
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/profile"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
+	pmversion "github.com/karan-banwasi/patchwork/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -169,7 +170,7 @@ func newImportCmd() *cobra.Command {
 				return canon
 			}
 
-			var packages []profile.ProfilePackage
+			packages := make([]profile.ProfilePackage, 0, len(prof.Packages))
 			for _, pkg := range prof.Packages {
 				effMgr := applyMapping(pkg.Manager)
 				if len(includeSet) > 0 && !includeSet[effMgr] {
@@ -182,7 +183,7 @@ func newImportCmd() *cobra.Command {
 				packages = append(packages, pkg)
 			}
 
-			var pins []config.PinEntry
+			pins := make([]config.PinEntry, 0, len(prof.Pins))
 			for _, pin := range prof.Pins {
 				if pin.Manager != "" {
 					effMgr := applyMapping(pin.Manager)
@@ -262,15 +263,39 @@ func newImportCmd() *cobra.Command {
 						return fmt.Errorf("invalid locked version for %s", key)
 					}
 					m, ok := registry.GetManager(p.Manager)
-					if !ok || registry.IsDisabled(p.Manager) || installedByMgr[p.Manager] == nil {
+					canon := p.Manager
+					if ok {
+						canon = strings.ToLower(m.Name())
+					}
+					if !ok || registry.IsDisabled(m.Name()) || installedByMgr[canon] == nil {
 						return fmt.Errorf("cannot verify locked manager %s", p.Manager)
 					}
 					if err := m.ValidateID(p.ID); err != nil {
 						return err
 					}
-					if installedByMgr[p.Manager][strings.ToLower(p.ID)] != p.Version {
+					installed, exists := installedByMgr[canon][strings.ToLower(p.ID)]
+					if !exists {
 						if _, ok := m.(pm.Installer); !ok || !pm.Describe(m).Exact {
 							return fmt.Errorf("cannot enforce locked version for %s:%s", p.Manager, p.ID)
+						}
+					} else if installed != p.Version {
+						cmp := pmversion.Compare(m.Name(), installed, p.Version)
+						switch {
+						case cmp < 0:
+							if _, ok := m.(pm.VersionedUpgrader); !ok {
+								return fmt.Errorf("cannot enforce locked upgrade for %s:%s", p.Manager, p.ID)
+							}
+						case cmp > 0:
+							if _, ok := m.(pm.Rollbackable); !ok {
+								return fmt.Errorf("cannot enforce locked downgrade for %s:%s", p.Manager, p.ID)
+							}
+						default:
+							_, isExactUp := m.(pm.VersionedUpgrader)
+							_, isRollback := m.(pm.Rollbackable)
+							_, isInst := m.(pm.Installer)
+							if !isExactUp && !isRollback && !(isInst && pm.Describe(m).Exact) {
+								return fmt.Errorf("cannot enforce locked version for %s:%s", p.Manager, p.ID)
+							}
 						}
 					}
 				}
@@ -360,30 +385,58 @@ func newImportCmd() *cobra.Command {
 					continue
 				}
 
-				if opts.skipExisting {
-					if v, ok := installedByMgr[strings.ToLower(canonName)][strings.ToLower(pkg.ID)]; ok && (!prof.Locked || v == pkg.Version) {
-						skippedCount++
-						results = append(results, importResultItem{
-							Manager: canonName,
-							ID:      pkg.ID,
-							Version: pkg.Version,
-							Status:  "skipped",
-						})
-						continue
-					}
-				}
-
-				installer, ok := mgr.(pm.Installer)
-				if !ok {
-					failedCount++
+				installedVer, isInstalled := installedByMgr[strings.ToLower(canonName)][strings.ToLower(pkg.ID)]
+				if opts.skipExisting && isInstalled && (!prof.Locked || installedVer == pkg.Version) {
+					skippedCount++
 					results = append(results, importResultItem{
 						Manager: canonName,
 						ID:      pkg.ID,
 						Version: pkg.Version,
-						Status:  "failed",
-						Error:   fmt.Sprintf("package manager %q does not support installing packages", canonName),
+						Status:  "skipped",
 					})
 					continue
+				}
+
+				var (
+					action func() error
+					verb   = "Installing"
+				)
+				if prof.Locked && isInstalled && installedVer != pkg.Version {
+					cmp := pmversion.Compare(canonName, installedVer, pkg.Version)
+					if cmp < 0 {
+						if up, ok := mgr.(pm.VersionedUpgrader); ok {
+							verb = "Upgrading"
+							action = func() error { return up.UpgradeTo(ctx, pkg.ID, pkg.Version) }
+						}
+					} else if cmp > 0 {
+						if rb, ok := mgr.(pm.Rollbackable); ok {
+							verb = "Rolling back"
+							action = func() error { return rb.RollbackPackage(ctx, pkg.ID, pkg.Version) }
+						}
+					} else {
+						if up, ok := mgr.(pm.VersionedUpgrader); ok {
+							verb = "Upgrading"
+							action = func() error { return up.UpgradeTo(ctx, pkg.ID, pkg.Version) }
+						} else if rb, ok := mgr.(pm.Rollbackable); ok {
+							verb = "Rolling back"
+							action = func() error { return rb.RollbackPackage(ctx, pkg.ID, pkg.Version) }
+						}
+					}
+				}
+				if action == nil {
+					installer, ok := mgr.(pm.Installer)
+					if !ok {
+						failedCount++
+						results = append(results, importResultItem{
+							Manager: canonName,
+							ID:      pkg.ID,
+							Version: pkg.Version,
+							Status:  "failed",
+							Error:   fmt.Sprintf("package manager %q does not support installing packages", canonName),
+						})
+						continue
+					}
+					action = func() error { return installer.InstallPackage(ctx, pkg.ID, pkg.Version) }
 				}
 
 				if opts.dryRun {
@@ -399,19 +452,24 @@ func newImportCmd() *cobra.Command {
 
 				if !opts.json {
 					if pkg.Version != "" {
-						fmt.Fprintf(out, "Installing %s (%s) via %s...\n", pkg.ID, pkg.Version, canonName)
+						fmt.Fprintf(out, "%s %s (%s) via %s...\n", verb, pkg.ID, pkg.Version, canonName)
 					} else {
-						fmt.Fprintf(out, "Installing %s via %s...\n", pkg.ID, canonName)
+						fmt.Fprintf(out, "%s %s via %s...\n", verb, pkg.ID, canonName)
 					}
 				}
 
-				installErr := installer.InstallPackage(ctx, pkg.ID, pkg.Version)
+				installErr := action()
 				if installErr == nil && prof.Locked {
-					versions, err := upgrade.Inventory(ctx, registry, mgr)
+					versions, err := upgrade.VerifyInventory(ctx, registry, mgr, []pm.PackageUpdate{{
+						Id:               pkg.ID,
+						Name:             pkg.ID,
+						ManagerName:      canonName,
+						AvailableVersion: pkg.Version,
+					}})
 					if err != nil {
 						installErr = err
 					} else if versions[strings.ToLower(pkg.ID)] != pkg.Version {
-						installErr = fmt.Errorf("locked version %s was not installed", pkg.Version)
+						installErr = fmt.Errorf("locked version %s was not installed (got %q)", pkg.Version, versions[strings.ToLower(pkg.ID)])
 					}
 				}
 				if err := installErr; err != nil {

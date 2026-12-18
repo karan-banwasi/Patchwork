@@ -423,9 +423,11 @@ func newUpgradeCmd() *cobra.Command {
 			if err := disk.Require(os.TempDir(), minimumFree); err != nil {
 				return err
 			}
-			if err := upgrade.ValidateTargets(registry, plan.Targets, cfg, opts.level, ignorePins, opts.policy.active()); err != nil {
+			exactTargets, err := upgrade.ResolveExactTargets(registry, plan.Targets, cfg, opts.level, ignorePins, opts.policy.active())
+			if err != nil {
 				return err
 			}
+			plan.ExactTargets = exactTargets
 			if !opts.json {
 				maybePrintWingetAgreementsNotice(out, plan.Targets, opts.acceptAgreements)
 				if opts.changelog {

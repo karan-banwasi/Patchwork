@@ -4,14 +4,19 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
+	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/profile"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
 	"github.com/spf13/cobra"
 )
 
 func newDiffCmd() *cobra.Command {
-	var asJSON bool
+	var (
+		asJSON, offline bool
+		timeout         time.Duration
+	)
 	cmd := &cobra.Command{Use: "diff <profile>", Short: "Compare requested packages and versions with this machine", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		data, err := os.ReadFile(args[0])
 		if err != nil {
@@ -21,9 +26,14 @@ func newDiffCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		r, err := getDefaultRegistry()
+		r, cfg, err := getDefaultRegistryAndConfig()
 		if err != nil {
 			return err
+		}
+		hydrateCommonDefaults(cmd, cfg, &timeout, nil, nil, nil)
+		r.SetOffline(offline || isEnvTruthy("PATCHWORK_OFFLINE"))
+		if timeout > 0 {
+			r.FetchTimeout = timeout
 		}
 		type change struct {
 			Manager   string `json:"manager"`
@@ -31,6 +41,17 @@ func newDiffCmd() *cobra.Command {
 			Installed string `json:"installed"`
 			Requested string `json:"requested"`
 			Status    string `json:"status"`
+		}
+		targetsByMgr := map[string][]pm.PackageUpdate{}
+		for _, pkg := range prof.Packages {
+			if m, ok := r.GetManager(pkg.Manager); ok {
+				targetsByMgr[m.Name()] = append(targetsByMgr[m.Name()], pm.PackageUpdate{
+					Id:               pkg.ID,
+					Name:             pkg.Name,
+					AvailableVersion: pkg.Version,
+					ManagerName:      m.Name(),
+				})
+			}
 		}
 		changes := []change{}
 		inventories := map[string]map[string]string{}
@@ -40,8 +61,12 @@ func newDiffCmd() *cobra.Command {
 				changes = append(changes, change{pkg.Manager, pkg.ID, "", pkg.Version, "unavailable"})
 				continue
 			}
+			if !pm.Describe(m).Inventory {
+				changes = append(changes, change{m.Name(), pkg.ID, "", pkg.Version, "unverifiable"})
+				continue
+			}
 			if inventories[m.Name()] == nil {
-				list, err := upgrade.Inventory(cmd.Context(), r, m)
+				list, err := upgrade.VerifyInventory(cmd.Context(), r, m, targetsByMgr[m.Name()])
 				if err != nil {
 					return err
 				}
@@ -67,5 +92,7 @@ func newDiffCmd() *cobra.Command {
 		return nil
 	}}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print JSON differences")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Disable network access")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "Per-package-manager timeout (e.g. 30s, 2m)")
 	return cmd
 }

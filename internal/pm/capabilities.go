@@ -22,6 +22,9 @@ func Describe(m Manager) Capabilities {
 	_, c.Exact = m.(VersionedUpgrader)
 	c.Offline = CanUpgradeOffline(m)
 	_, c.Inventory = m.(Lister)
+	if _, ok := m.(VerificationInventory); ok {
+		c.Inventory = true
+	}
 	_, c.Install = m.(Installer)
 	_, c.Rollback = m.(Rollbackable)
 	_, c.Bulk = m.(BulkUpgrader)

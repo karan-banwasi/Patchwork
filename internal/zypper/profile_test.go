@@ -75,3 +75,30 @@ func TestZypper_InstallPackage(t *testing.T) {
 		t.Error("expected error for flag injection in version")
 	}
 }
+
+func TestZypper_MultiVersionAndExitCodes(t *testing.T) {
+	pkgs := parseZypperInstalled("i | openSUSE | curl | 8.4.0-1.1 | x86_64\ni+ | openSUSE | curl | 8.10.0-1.1 | x86_64\n")
+	if len(pkgs) != 1 || pkgs[0].Version != "8.10.0-1.1" {
+		t.Fatalf("expected highest installed version 8.10.0-1.1, got %+v", pkgs)
+	}
+
+	mock := &mockProfileRunner{
+		stdout: "i | openSUSE | curl | 8.10.0-1.1 | x86_64\n",
+		err:    errors.New("exit status 106"),
+	}
+	mgr := NewZypperManager()
+	mgr.exePath = "/usr/bin/zypper"
+	mgr.runner = mock
+	got, err := mgr.ListInstalled(context.Background())
+	if err != nil || len(got) != 1 {
+		t.Fatalf("expected exit 106 on ListInstalled to succeed, got %+v err=%v", got, err)
+	}
+	if !strings.Contains(strings.Join(mock.ranArgs, " "), "--no-refresh") {
+		t.Errorf("expected --no-refresh on zypper ListInstalled: %v", mock.ranArgs)
+	}
+
+	mock.err = errors.New("exit status 102")
+	if err := mgr.UpgradeTo(context.Background(), "curl", "8.10.0-1.1"); err != nil {
+		t.Fatalf("expected exit 102 on UpgradeTo to succeed: %v", err)
+	}
+}

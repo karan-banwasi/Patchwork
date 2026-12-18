@@ -13,15 +13,22 @@ func compareEVR(a, b string, arch bool) int {
 	}
 	va, ra := splitPkgRelease(a)
 	vb, rb := splitPkgRelease(b)
-	if n := compareSegments(va, vb, arch); n != 0 {
+	if arch {
+		if n := compareArchSegments(va, vb); n != 0 {
+			return n
+		}
+		if ra == "" || rb == "" {
+			return 0
+		}
+		return compareArchSegments(ra, rb)
+	}
+	if n := compareSegments(va, vb, false); n != 0 {
 		return n
 	}
-	if arch && (ra == "" || rb == "") {
-		return 0
-	}
-	return compareSegments(ra, rb, arch)
+	return compareSegments(ra, rb, false)
 }
-func letter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+func letter(c byte) bool  { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+func isAlnum(c byte) bool { return letter(c) || isASCIIDigit(c) }
 func segment(s string, arch bool) (int, string, string) {
 	i := 0
 	for i < len(s) && !letter(s[i]) && !isASCIIDigit(s[i]) {
@@ -52,15 +59,11 @@ func segment(s string, arch bool) (int, string, string) {
 }
 
 // RPM orders tilde before the base and caret after the base but before a new segment.
-// Arch treats trailing alphabetic segments as pre-releases.
 func compareSegments(a, b string, arch bool) int {
 	for {
 		ka, x, restA := segment(a, arch)
 		kb, y, restB := segment(b, arch)
 		if ka != kb {
-			if arch && (ka == 0 && kb == 2 || ka == 2 && kb == 0) {
-				return cmp.Compare(kb, ka)
-			}
 			return cmp.Compare(ka, kb)
 		}
 		if ka == 0 {
@@ -74,4 +77,69 @@ func compareSegments(a, b string, arch bool) int {
 		}
 		a, b = restA, restB
 	}
+}
+
+// compareArchSegments mirrors libalpm's alpm_pkg_vercmp segment rules.
+func compareArchSegments(a, b string) int {
+	i, j := 0, 0
+	for {
+		sepStartA, sepStartB := i, j
+		for i < len(a) && !isAlnum(a[i]) {
+			i++
+		}
+		for j < len(b) && !isAlnum(b[j]) {
+			j++
+		}
+		if i == len(a) || j == len(b) {
+			if i == len(a) && j == len(b) {
+				return 0
+			}
+			if i < len(a) {
+				if i == sepStartA && !isASCIIDigit(a[i]) {
+					return -1
+				}
+				return 1
+			}
+			if j == sepStartB && !isASCIIDigit(b[j]) {
+				return 1
+			}
+			return -1
+		}
+		if sepA, sepB := i-sepStartA, j-sepStartB; sepA != sepB {
+			return cmp.Compare(sepA, sepB)
+		}
+		numA, segA, nextA := readArchSegment(a, i)
+		numB, segB, nextB := readArchSegment(b, j)
+		if numA != numB {
+			if numA {
+				return 1
+			}
+			return -1
+		}
+		if numA {
+			segA = strings.TrimLeft(segA, "0")
+			segB = strings.TrimLeft(segB, "0")
+			if len(segA) != len(segB) {
+				return cmp.Compare(len(segA), len(segB))
+			}
+		}
+		if segA != segB {
+			return strings.Compare(segA, segB)
+		}
+		i, j = nextA, nextB
+	}
+}
+
+func readArchSegment(s string, start int) (isNum bool, seg string, next int) {
+	end := start
+	if isASCIIDigit(s[start]) {
+		for end < len(s) && isASCIIDigit(s[end]) {
+			end++
+		}
+		return true, s[start:end], end
+	}
+	for end < len(s) && letter(s[end]) {
+		end++
+	}
+	return false, s[start:end], end
 }

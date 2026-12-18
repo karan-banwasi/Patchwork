@@ -41,7 +41,12 @@ func (n *NpmManager) RollbackPackage(ctx context.Context, id, targetVersion stri
 		stderr = io.Discard
 	}
 
-	if err := runner.Run(ctx, exe, []string{"install", "-g", "--", id + "@" + targetVersion}, n.stdin, stdout, stderr); err != nil {
+	args := []string{"install", "-g"}
+	if n.offline {
+		args = append(args, "--offline")
+	}
+	args = append(args, "--", id+"@"+targetVersion)
+	if err := runner.Run(ctx, exe, args, n.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("npm rollback failed for %s@%s: %w", id, targetVersion, err)
 	}
 	return nil

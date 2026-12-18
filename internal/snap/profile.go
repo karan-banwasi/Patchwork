@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	_ pm.Lister    = (*SnapManager)(nil)
-	_ pm.Installer = (*SnapManager)(nil)
+	_ pm.Lister                = (*SnapManager)(nil)
+	_ pm.VerificationInventory = (*SnapManager)(nil)
+	_ pm.Installer             = (*SnapManager)(nil)
 )
 
 // ListInstalled runs `snap list` and parses installed Snap packages.
@@ -37,6 +38,62 @@ func (s *SnapManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage,
 	}
 
 	return parseSnapList(stdout.String()), nil
+}
+
+// InstalledVersions resolves installed Snap versions (including -rev.<rev> when targeted).
+func (s *SnapManager) InstalledVersions(ctx context.Context, targets []pm.PackageUpdate) (map[string]string, error) {
+	exe, err := s.Path()
+	if err != nil {
+		return nil, err
+	}
+	runner := s.runner
+	if runner == nil {
+		runner = pm.ExecRunner{}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := runner.Run(ctx, exe, []string{"list"}, nil, &stdout, &stderr); err != nil {
+		errMsg := strings.TrimSpace(stderr.String())
+		if errMsg != "" {
+			return nil, fmt.Errorf("snap list failed: %w (%s)", err, errMsg)
+		}
+		return nil, fmt.Errorf("snap list failed: %w", err)
+	}
+
+	byID := make(map[string]snapInstalledInfo)
+	for _, rawLine := range strings.Split(stdout.String(), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "Name") || strings.HasPrefix(line, "No snaps are installed") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 {
+			id := fields[0]
+			if pm.ValidateSnapID(id) != nil {
+				continue
+			}
+			info := snapInstalledInfo{version: fields[1]}
+			if len(fields) >= 3 {
+				info.rev = fields[2]
+			}
+			byID[strings.ToLower(id)] = info
+		}
+	}
+
+	out := make(map[string]string, len(byID)+len(targets))
+	for id, info := range byID {
+		out[id] = info.version
+	}
+	for _, t := range targets {
+		info, ok := byID[strings.ToLower(t.Id)]
+		if !ok {
+			continue
+		}
+		if (strings.Contains(t.AvailableVersion, "-rev.") || strings.Contains(t.Version, "-rev.")) && info.rev != "" {
+			out[strings.ToLower(t.Id)] = fmt.Sprintf("%s-rev.%s", info.version, info.rev)
+		}
+	}
+	return out, nil
 }
 
 func parseSnapList(output string) []pm.InstalledPackage {

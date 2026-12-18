@@ -18,6 +18,7 @@ var (
 	_ pm.Manager             = (*WingetManager)(nil)
 	_ pm.Locator             = (*WingetManager)(nil)
 	_ pm.Deferrer            = (*WingetManager)(nil)
+	_ pm.VersionedUpgrader   = (*WingetManager)(nil)
 	_ pm.OfflineConfigurable = (*WingetManager)(nil)
 	_ pm.NetworkDependent    = (*WingetManager)(nil)
 	_ pm.OptionsConfigurable = (*WingetManager)(nil)
@@ -398,6 +399,10 @@ func parseWingetHeaderColumns(rawHeader string, requireAvailable bool) (wingetHe
 }
 
 func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, error) {
+	return parseWingetTableWithOptions(output, requireAvailable, false)
+}
+
+func parseWingetTableWithOptions(output string, requireAvailable, allowTruncatedID bool) ([]wingetTableRow, error) {
 	var rows []wingetTableRow
 
 	cleanOutput := pm.StripANSI(output)
@@ -487,7 +492,7 @@ func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, e
 		if name == "" || id == "" || strings.HasPrefix(name, "-") || strings.Contains(id, " ") || isRepeatHeader {
 			continue
 		}
-		if strings.ContainsRune(id, '\u2026') {
+		if strings.ContainsRune(id, '\u2026') && !(allowTruncatedID && strings.HasSuffix(id, "\u2026")) {
 			continue
 		}
 		if strings.ContainsRune(ver, '\u2026') || strings.ContainsRune(avail, '\u2026') {
@@ -498,7 +503,11 @@ func parseWingetTable(output string, requireAvailable bool) ([]wingetTableRow, e
 				ver = ""
 			}
 		}
-		if pm.ValidateWingetID(id) != nil {
+		checkID := id
+		if allowTruncatedID && strings.HasSuffix(id, "\u2026") {
+			checkID = strings.TrimSuffix(id, "\u2026")
+		}
+		if pm.ValidateWingetID(checkID) != nil {
 			continue
 		}
 		if strings.EqualFold(ver, "Unknown") {

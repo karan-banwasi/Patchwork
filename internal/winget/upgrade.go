@@ -122,7 +122,7 @@ func (w *WingetManager) upgrade(ctx context.Context, id, v string) error {
 		return err
 	}
 
-	exe, err := wingetPath()
+	exe, err := w.resolveExe()
 	if err != nil {
 		return err
 	}

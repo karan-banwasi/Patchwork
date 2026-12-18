@@ -252,3 +252,14 @@ func TestBunManager_Version(t *testing.T) {
 		t.Errorf("expected unknown + error, got %q, %v", ver, err)
 	}
 }
+
+func TestBun_ParseGlobalListStripsANSI(t *testing.T) {
+	out := "\x1b[36m/home/user/.bun/install/global\x1b[0m (1)\n\x1b[32m├── \x1b[0m\x1b[1mtypescript\x1b[0m@\x1b[33m5.6.2\x1b[0m\n"
+	pkgs, err := parseBunGlobalList(out)
+	if err != nil {
+		t.Fatalf("parseBunGlobalList failed: %v", err)
+	}
+	if len(pkgs) != 1 || pkgs[0].Id != "typescript" || pkgs[0].Version != "5.6.2" {
+		t.Fatalf("expected typescript@5.6.2 after ANSI stripping, got %+v", pkgs)
+	}
+}

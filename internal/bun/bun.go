@@ -201,7 +201,7 @@ func escapeNpmPackageName(pkgName string) string {
 
 func parseBunGlobalList(output string) ([]pm.PackageUpdate, error) {
 	var pkgs []pm.PackageUpdate
-	lines := strings.Split(output, "\n")
+	lines := strings.Split(pm.StripANSI(output), "\n")
 	for _, rawLine := range lines {
 		line := strings.TrimRight(rawLine, "\r\n")
 		trimmed := strings.TrimSpace(line)

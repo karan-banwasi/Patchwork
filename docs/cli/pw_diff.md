@@ -9,8 +9,10 @@ pw diff <profile> [flags]
 ### Options
 
 ```
-  -h, --help   help for diff
-      --json   Print JSON differences
+  -h, --help               help for diff
+      --json               Print JSON differences
+      --offline            Disable network access
+      --timeout duration   Per-package-manager timeout (e.g. 30s, 2m)
 ```
 
 ### Options inherited from parent commands

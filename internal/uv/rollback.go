@@ -20,13 +20,9 @@ func (u *UvManager) RollbackPackage(ctx context.Context, id, targetVersion strin
 	}
 
 	runner := u.runner
-	exe, err := uvPath()
+	exe, err := u.resolveExe()
 	if err != nil {
-		if !pm.IsExecRunner(runner) {
-			exe = "uv"
-		} else {
-			return err
-		}
+		return err
 	}
 	if runner == nil {
 		runner = pm.ExecRunner{}
@@ -41,7 +37,11 @@ func (u *UvManager) RollbackPackage(ctx context.Context, id, targetVersion strin
 		stderr = io.Discard
 	}
 
-	if err := runner.Run(ctx, exe, []string{"tool", "install", id + "==" + targetVersion, "--force"}, u.stdin, stdout, stderr); err != nil {
+	args := []string{"tool", "install", id + "==" + targetVersion, "--force"}
+	if u.offline {
+		args = append(args, "--offline")
+	}
+	if err := runner.Run(ctx, exe, args, u.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("uv rollback failed for %s==%s: %w", id, targetVersion, err)
 	}
 	return nil

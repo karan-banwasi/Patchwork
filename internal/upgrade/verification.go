@@ -5,54 +5,66 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/karan-banwasi/patchwork/internal/config"
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/version"
 )
 
 // ValidateTargets rejects an unenforceable policy before any manager is run.
 func ValidateTargets(reg *pm.Registry, targets []pm.PackageUpdate, cfg *config.Config, level string, ignorePins, strict bool) error {
+	_, err := ResolveExactTargets(reg, targets, cfg, level, ignorePins, strict)
+	return err
+}
+
+// ResolveExactTargets validates targets against policy/capability constraints and returns
+// the set of target keys requiring exact-version enforcement.
+func ResolveExactTargets(reg *pm.Registry, targets []pm.PackageUpdate, cfg *config.Config, level string, ignorePins, strict bool) (map[string]bool, error) {
 	level = strings.TrimSpace(level)
 	for _, p := range targets {
 		if !reg.ShouldDefer(p) {
-			for _, dep := range reg.Settings[p.ManagerName].After {
+			for _, dep := range transitiveDeps(canonicalManagerKey(reg, p.ManagerName), reg) {
 				for _, other := range targets {
-					if dep == other.ManagerName && reg.ShouldDefer(other) {
-						return fmt.Errorf("manager ordering conflicts with deferred package %s", other.Id)
+					if dep == canonicalManagerKey(reg, other.ManagerName) && reg.ShouldDefer(other) {
+						return nil, fmt.Errorf("manager ordering conflicts with deferred package %s", other.Id)
 					}
 				}
 			}
 		}
 	}
+	exact := make(map[string]bool)
 	for _, p := range targets {
 		m, ok := reg.GetManager(p.ManagerName)
 		if !ok || reg.IsDisabled(p.ManagerName) {
-			return fmt.Errorf("unavailable manager %q", p.ManagerName)
+			return nil, fmt.Errorf("unavailable manager %q", p.ManagerName)
 		}
 		if err := m.ValidateID(p.Id); err != nil {
-			return err
+			return nil, err
 		}
 		if reg.Offline && !pm.CanUpgradeOffline(m) {
-			return fmt.Errorf("%s does not support offline upgrades", m.Name())
+			return nil, fmt.Errorf("%s does not support offline upgrades", m.Name())
 		}
 		required := strict || strings.EqualFold(level, "patch") || strings.EqualFold(level, "minor")
 		if !ignorePins && cfg != nil {
 			pin, blocked := cfg.MatchPin(m.Name(), p.Id, p.Name, p.AvailableVersion)
 			if blocked {
-				return fmt.Errorf("%s is pinned", p.Id)
+				return nil, fmt.Errorf("%s is pinned", p.Id)
 			}
-			required = required || pin != nil && !pin.IsExpired() && pin.Version != ""
+			required = required || (pin != nil && !pin.IsExpired() && pin.Version != "")
 		}
 		if required {
 			if _, ok := m.(pm.VersionedUpgrader); !ok || p.AvailableVersion == "" {
-				return fmt.Errorf("%s cannot guarantee an exact upgrade for %s", m.Name(), p.Id)
+				return nil, fmt.Errorf("%s cannot guarantee an exact upgrade for %s", m.Name(), p.Id)
 			}
 			if err := pm.ValidateVersion(p.AvailableVersion); err != nil {
-				return err
+				return nil, err
 			}
+			exact[exactTargetKey(p)] = true
+			exact[exactTargetKey(pm.PackageUpdate{ManagerName: m.Name(), Id: p.Id})] = true
 		}
 	}
-	return nil
+	return exact, nil
 }
 
 // Inventory reads installed versions once per manager, with a bounded lookup.
@@ -74,29 +86,94 @@ func Inventory(ctx context.Context, r *pm.Registry, m pm.Manager) (map[string]st
 	return versions, nil
 }
 
-func (e *Executor) verifyGroup(ctx context.Context, m pm.Manager, items []indexedTarget, results []Result, w io.Writer) {
-	installed, err := Inventory(ctx, e.Registry, m)
+// VerifyInventory resolves installed versions for post-upgrade verification, preferring
+// VerificationInventory when implemented by a manager.
+func VerifyInventory(ctx context.Context, r *pm.Registry, m pm.Manager, targets []pm.PackageUpdate) (map[string]string, error) {
+	if vi, ok := m.(pm.VerificationInventory); ok {
+		lookup, cancel := context.WithTimeout(ctx, r.ManagerTimeout(m))
+		defer cancel()
+		raw, err := vi.InstalledVersions(lookup, targets)
+		if err != nil {
+			return nil, err
+		}
+		versions := make(map[string]string, len(raw))
+		for k, v := range raw {
+			versions[strings.ToLower(k)] = v
+		}
+		return versions, nil
+	}
+	return Inventory(ctx, r, m)
+}
+
+func (e *Executor) verifyGroup(ctx context.Context, m pm.Manager, items []indexedTarget, results []Result, w io.Writer, plan *Plan) {
+	var succeededPkgs []pm.PackageUpdate
+	for _, i := range items {
+		if results[i.origIdx].Status == StatusSucceeded {
+			succeededPkgs = append(succeededPkgs, i.pkg)
+		}
+	}
+	if len(succeededPkgs) == 0 {
+		return
+	}
+
+	verifyCtx := ctx
+	if ctx.Err() != nil {
+		timeout := pm.DefaultFetchTimeout
+		if e.Registry != nil {
+			timeout = e.Registry.ManagerTimeout(m)
+		}
+		if timeout > 15*time.Second {
+			timeout = 15 * time.Second
+		}
+		var cancel context.CancelFunc
+		verifyCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), timeout)
+		defer cancel()
+	}
+
+	installed, err := VerifyInventory(verifyCtx, e.Registry, m, succeededPkgs)
 	for _, i := range items {
 		r := &results[i.origIdx]
 		if r.Status != StatusSucceeded {
 			continue
 		}
-		actual := installed[strings.ToLower(i.pkg.Id)]
+		key := strings.ToLower(i.pkg.Id)
+		actual, exists := installed[key]
 		expected := i.pkg.AvailableVersion
-		r.Package.AvailableVersion = actual
+		if actual != "" {
+			r.Package.AvailableVersion = actual
+		}
+		requiresExact := plan.RequiresExact(i.pkg)
 		switch {
 		case err != nil:
 			r.Error = fmt.Errorf("cannot verify %s: %w", i.pkg.Id, err)
 		case actual == "" || strings.EqualFold(actual, "unknown"):
+			if expected == "" && exists && !requiresExact {
+				break
+			}
 			r.Error = fmt.Errorf("cannot verify installed version of %s", i.pkg.Id)
-		case expected != "" && actual != expected:
-			r.Error = fmt.Errorf("expected %s, installed %s", expected, actual)
+		case expected != "":
+			cmp := version.Compare(m.Name(), actual, expected)
+			switch {
+			case actual == expected || cmp == 0:
+			case !requiresExact && strings.EqualFold(m.Name(), "brew") && strings.EqualFold(expected, "HEAD") && strings.HasPrefix(strings.ToUpper(actual), "HEAD-"):
+			case !requiresExact && cmp > 0 && (i.pkg.Version == "" || version.IsUpgrade(m.Name(), i.pkg.Version, actual)):
+			default:
+				r.Error = fmt.Errorf("expected %s, installed %s", expected, actual)
+			}
 		}
 		if r.Error != nil {
 			r.Status = StatusFailed
 			fmt.Fprintf(w, "Verification failed for %s: %v\n", i.pkg.Id, r.Error)
 		}
 	}
+}
+
+func groupPackageList(items []indexedTarget) []pm.PackageUpdate {
+	out := make([]pm.PackageUpdate, 0, len(items))
+	for _, i := range items {
+		out = append(out, i.pkg)
+	}
+	return out
 }
 
 func groupVersions(items []indexedTarget) map[string]pm.PackageUpdate {

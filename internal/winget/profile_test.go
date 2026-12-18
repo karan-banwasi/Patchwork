@@ -6,6 +6,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/karan-banwasi/patchwork/internal/pm"
 )
 
 type mockProfileRunner struct {
@@ -80,5 +82,21 @@ func TestWinget_InstallPackage(t *testing.T) {
 	}
 	if err := mgr.InstallPackage(context.Background(), "Git.Git", "--silent"); err == nil {
 		t.Error("expected error for flag injection in version")
+	}
+}
+
+func TestWinget_InstalledVersions(t *testing.T) {
+	mgr := NewWingetManager()
+	mgr.runner = &mockProfileRunner{
+		stdout: "Name           Id               Version\n---------------------------------------\nVery Long App  Vendor.SuperLo\u2026  2.1.0\n",
+	}
+	vers, err := mgr.InstalledVersions(context.Background(), []pm.PackageUpdate{
+		{Id: "Vendor.SuperLongApplicationID"},
+	})
+	if err != nil {
+		t.Fatalf("InstalledVersions failed: %v", err)
+	}
+	if vers["vendor.superlongapplicationid"] != "2.1.0" {
+		t.Fatalf("expected truncated ellipsis match, got %+v", vers)
 	}
 }

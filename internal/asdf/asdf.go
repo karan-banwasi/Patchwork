@@ -214,7 +214,7 @@ func parseAsdfCurrent(output string) ([]pm.PackageUpdate, error) {
 		if isUnsetOrHeaderAsdfRow(id, ver) {
 			continue
 		}
-		if len(fields) >= 4 && strings.EqualFold(fields[3], "false") {
+		if len(fields) >= 4 && strings.EqualFold(fields[len(fields)-1], "false") {
 			continue
 		}
 

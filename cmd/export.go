@@ -38,6 +38,7 @@ func newExportCmd() *cobra.Command {
 		Long:  `Export installed packages across active package managers and configured pins into a portable Patchfile DSL or JSON profile.`,
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			explicitJSON := cmd.Flags().Changed("json")
 			if lock {
 				opts.includeVersions = true
 				opts.json = true
@@ -70,13 +71,25 @@ func newExportCmd() *cobra.Command {
 				if _, ok := mgr.(pm.Lister); !ok {
 					return fmt.Errorf("package manager %q does not support listing installed packages", mgr.Name())
 				}
+				if lock {
+					if _, ok := mgr.(pm.VersionedUpgrader); !ok {
+						return fmt.Errorf("package manager %q cannot enforce exact versions for --lock", mgr.Name())
+					}
+				}
 				targets = append(targets, mgr)
 				targetMgrName = mgr.Name()
 			} else {
 				for _, mgr := range registry.ActiveManagers(ctx) {
-					if _, ok := mgr.(pm.Lister); ok {
-						targets = append(targets, mgr)
+					if _, ok := mgr.(pm.Lister); !ok {
+						continue
 					}
+					if lock {
+						if _, ok := mgr.(pm.VersionedUpgrader); !ok {
+							fmt.Fprintf(errOut, "Warning: skipping %s for --lock (does not support exact version enforcement)\n", mgr.Name())
+							continue
+						}
+					}
+					targets = append(targets, mgr)
 				}
 			}
 
@@ -199,7 +212,7 @@ func newExportCmd() *cobra.Command {
 				if err := profile.WriteAtomic(opts.output, data, 0600); err != nil {
 					return fmt.Errorf("failed to write profile to %q: %w", opts.output, err)
 				}
-				if !opts.json {
+				if !explicitJSON {
 					fmt.Fprintf(out, "Exported %d package(s) and %d pin(s) to %s.\n", len(collected), len(pins), opts.output)
 				}
 				return nil

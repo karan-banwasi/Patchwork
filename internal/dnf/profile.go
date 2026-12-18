@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/version"
 )
 
 var (
@@ -44,8 +45,7 @@ func (d *DnfManager) ListInstalled(ctx context.Context) ([]pm.InstalledPackage, 
 }
 
 func parseDnfInstalled(output string) []pm.InstalledPackage {
-	var pkgs []pm.InstalledPackage
-	seen := make(map[string]bool)
+	byID := make(map[string]pm.InstalledPackage)
 
 	for _, entry := range joinWrappedDnfLines(output) {
 		line := entry.text
@@ -56,18 +56,23 @@ func parseDnfInstalled(output string) []pm.InstalledPackage {
 		if len(m) == 5 {
 			id := m[1]
 			ver := m[3]
-			if pm.ValidateDnfID(id) == nil && !seen[id] {
-				seen[id] = true
-				pkgs = append(pkgs, pm.InstalledPackage{
-					Name:        id,
-					ID:          id,
-					Version:     ver,
-					ManagerName: "dnf",
-				})
+			if pm.ValidateDnfID(id) == nil {
+				if prev, exists := byID[id]; !exists || version.Compare("dnf", prev.Version, ver) < 0 {
+					byID[id] = pm.InstalledPackage{
+						Name:        id,
+						ID:          id,
+						Version:     ver,
+						ManagerName: "dnf",
+					}
+				}
 			}
 		}
 	}
 
+	pkgs := make([]pm.InstalledPackage, 0, len(byID))
+	for _, pkg := range byID {
+		pkgs = append(pkgs, pkg)
+	}
 	sort.Slice(pkgs, func(i, j int) bool {
 		return strings.ToLower(pkgs[i].ID) < strings.ToLower(pkgs[j].ID)
 	})
@@ -104,7 +109,12 @@ func (d *DnfManager) InstallPackage(ctx context.Context, id, version string) err
 	if version != "" {
 		target = id + "-" + version
 	}
-	runExe, runArgs := pm.WrapSudo(exe, []string{"install", "-y", target})
+	args := []string{"install", "-y"}
+	if d.offline {
+		args = append(args, "--cacheonly")
+	}
+	args = append(args, target)
+	runExe, runArgs := pm.WrapSudo(exe, args)
 	if err := runner.Run(ctx, runExe, runArgs, d.stdin, stdout, stderr); err != nil {
 		return fmt.Errorf("dnf install failed for %s: %w", id, err)
 	}

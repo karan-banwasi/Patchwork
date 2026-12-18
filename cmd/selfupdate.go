@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -29,15 +30,57 @@ import (
 )
 
 const (
-	githubRepo         = "karan-banwasi/Patchwork"
-	defaultGitHubAPI   = "https://api.github.com"
-	maxManifestSize    = 1 << 20 // 1 MiB
-	metadataTimeout    = 30 * time.Second
-	binaryDownloadTime = 10 * time.Minute
+	githubRepo             = "karan-banwasi/Patchwork"
+	defaultGitHubAPI       = "https://api.github.com"
+	maxManifestSize        = 1 << 20 // 1 MiB
+	metadataTimeout        = 30 * time.Second
+	binaryDownloadTime     = 10 * time.Minute
+	selfUpdateBackupPrefix = ".pw-selfupdate-backup-"
+	selfUpdateBackupMarker = ".patchwork-backup"
 
 	channelStable     = "stable"
 	channelPrerelease = "prerelease"
 )
+
+func selfUpdateLockPath(exePath string) (string, error) {
+	cleaned := filepath.Clean(exePath)
+	sum := sha256.Sum256([]byte(cleaned))
+	var base string
+	if p := config.CachePath(); p != "" {
+		base = filepath.Dir(p)
+	} else if cacheDir, err := os.UserCacheDir(); err == nil && cacheDir != "" {
+		base = filepath.Join(cacheDir, "patchwork")
+	} else {
+		return "", errors.New("private cache directory unavailable")
+	}
+	return filepath.Join(base, "locks", fmt.Sprintf("selfupdate-%x", sum[:8])), nil
+}
+
+func cleanupStaleWindowsBackups(exeDir string) {
+	entries, err := os.ReadDir(exeDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if !strings.HasPrefix(entry.Name(), selfUpdateBackupPrefix) {
+			continue
+		}
+		dirPath := filepath.Join(exeDir, entry.Name())
+		markerPath := filepath.Join(dirPath, selfUpdateBackupMarker)
+		if _, err := os.Lstat(markerPath); err != nil {
+			continue
+		}
+		oldPath := filepath.Join(dirPath, "pw.exe")
+		if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+			continue
+		}
+		_ = os.Remove(markerPath)
+		_ = os.Remove(dirPath)
+	}
+}
 
 var (
 	selfUpdateAPIBaseURL = defaultGitHubAPI
@@ -469,12 +512,6 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 		}
 
 		exeDir = filepath.Dir(exePath)
-		unlock, err := filelock.Acquire(ctx, exePath)
-		if err != nil {
-			return fmt.Errorf("cannot lock executable for update: %w", err)
-		}
-		defer unlock()
-
 		assetName, err = resolveBinaryAsset(goos, goarch)
 		if err != nil {
 			return err
@@ -531,6 +568,16 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 		fmt.Fprintf(out, "Patchwork is already up to date (%s).\n", currentVersion)
 		return nil
 	}
+
+	lockPath, err := selfUpdateLockPath(exePath)
+	if err != nil {
+		return fmt.Errorf("cannot lock executable for update: %w", err)
+	}
+	unlock, err := filelock.Acquire(ctx, lockPath)
+	if err != nil {
+		return fmt.Errorf("cannot lock executable for update: %w", err)
+	}
+	defer unlock()
 
 	var targetAsset *ghAsset
 	var sha256SumsAsset *ghAsset
@@ -686,15 +733,23 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 	}
 
 	if goos == "windows" {
-		backupDir, err := os.MkdirTemp(exeDir, ".pw-backup-*")
+		cleanupStaleWindowsBackups(exeDir)
+		backupDir, err := os.MkdirTemp(exeDir, selfUpdateBackupPrefix+"*")
 		if err != nil {
 			_ = os.Remove(tmpPath)
 			return err
 		}
-		defer os.Remove(backupDir)
+		markerPath := filepath.Join(backupDir, selfUpdateBackupMarker)
+		if err := os.WriteFile(markerPath, []byte("pw"), 0600); err != nil {
+			_ = os.Remove(backupDir)
+			_ = os.Remove(tmpPath)
+			return err
+		}
 		oldPath := filepath.Join(backupDir, "pw.exe")
 
 		if err := os.Rename(exePath, oldPath); err != nil {
+			_ = os.Remove(markerPath)
+			_ = os.Remove(backupDir)
 			_ = os.Remove(tmpPath)
 			if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
 				return fmt.Errorf("cannot replace %s: installed in a protected location; rerun elevated or use the package manager that installed it", exePath)
@@ -707,12 +762,17 @@ func performSelfUpdate(ctx context.Context, client *http.Client, apiBaseURL, cur
 			if restoreErr := os.Rename(oldPath, exePath); restoreErr != nil {
 				return fmt.Errorf("replacement failed (%w), recover original from %s: %w", err, oldPath, restoreErr)
 			}
+			_ = os.Remove(markerPath)
+			_ = os.Remove(backupDir)
 			_ = os.Remove(tmpPath)
 			return fmt.Errorf("failed to replace binary with new version: %w", err)
 		}
 
 		// Best-effort cleanup of .old binary (on Windows this may remain until next update)
-		_ = os.Remove(oldPath)
+		if rmErr := os.Remove(oldPath); rmErr == nil || os.IsNotExist(rmErr) {
+			_ = os.Remove(markerPath)
+			_ = os.Remove(backupDir)
+		}
 	} else {
 		if err := os.Rename(tmpPath, exePath); err != nil {
 			_ = os.Remove(tmpPath)

@@ -199,7 +199,7 @@ func (r *Registry) ManagerTimeout(mgr Manager) time.Duration {
 		return r.FetchTimeout
 	}
 	if r != nil {
-		if d, err := time.ParseDuration(r.Settings[mgr.Name()].Timeout); err == nil && d > 0 {
+		if d, err := time.ParseDuration(r.ManagerSetting(mgr.Name()).Timeout); err == nil && d > 0 {
 			return d
 		}
 	}
@@ -276,7 +276,7 @@ func (r *Registry) FetchUpdates(ctx context.Context, filter ...string) ([]Packag
 			timeout := r.ManagerTimeout(mgr)
 
 			var refreshWarning error
-			if !r.SkipRefresh && !r.Settings[mgr.Name()].NoRefresh {
+			if !r.SkipRefresh && !r.ManagerSetting(mgr.Name()).NoRefresh {
 				if refresher, ok := mgr.(Refresher); ok {
 					refCtx, refCancel := context.WithTimeout(ctx, timeout)
 					refErr := refresher.Refresh(refCtx)

@@ -24,6 +24,7 @@ var (
 	_ pm.BulkUpgrader         = (*BrewManager)(nil)
 	_ pm.DetailedBulkUpgrader = (*BrewManager)(nil)
 	_ pm.OfflineConfigurable  = (*BrewManager)(nil)
+	_ pm.NetworkDependent     = (*BrewManager)(nil)
 	_ pm.IOConfigurable       = (*BrewManager)(nil)
 )
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -13,19 +14,30 @@ import (
 	"github.com/karan-banwasi/patchwork/internal/httputil"
 	"github.com/karan-banwasi/patchwork/internal/pm"
 	"github.com/karan-banwasi/patchwork/internal/upgrade"
+	pmversion "github.com/karan-banwasi/patchwork/internal/version"
 	"github.com/spf13/cobra"
 )
 
+var auditHTTPClient *http.Client
+
 func newAuditCmd() *cobra.Command {
-	var manager string
-	var asJSON bool
+	var (
+		manager string
+		asJSON  bool
+		offline bool
+		timeout time.Duration
+	)
 	cmd := &cobra.Command{Use: "audit", Short: "Query OSV for known advisories on installed packages", Long: "Send supported installed package names and versions to OSV. Reports unsupported managers and incomplete coverage.", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		if isEnvTruthy("PATCHWORK_OFFLINE") {
+		if offline || isEnvTruthy("PATCHWORK_OFFLINE") {
 			return fmt.Errorf("audit requires network access")
 		}
-		r, err := getDefaultRegistry()
+		r, cfg, err := getDefaultRegistryAndConfig()
 		if err != nil {
 			return err
+		}
+		hydrateCommonDefaults(cmd, cfg, &timeout, nil, nil, nil)
+		if timeout > 0 {
+			r.FetchTimeout = timeout
 		}
 		configureRegistryIO(r, nil, io.Discard, cmd.ErrOrStderr())
 		var managers []pm.Manager
@@ -38,50 +50,104 @@ func newAuditCmd() *cobra.Command {
 		} else {
 			managers = r.ActiveManagers(cmd.Context())
 		}
-		var pkgs []pm.InstalledPackage
-		var gaps []string
-		for _, m := range managers {
-			if advisory.Ecosystem(m.Name()) == "" {
-				gaps = append(gaps, m.Name())
-				continue
-			}
-			versions, err := upgrade.Inventory(cmd.Context(), r, m)
-			if err != nil {
-				gaps = append(gaps, m.Name())
-				continue
-			}
-			for id, v := range versions {
-				if application.UnknownVersion(v) {
-					gaps = append(gaps, m.Name()+":"+id)
-					continue
-				}
-				pkgs = append(pkgs, pm.InstalledPackage{ManagerName: m.Name(), ID: id, Version: v})
-			}
-		}
-		sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].ManagerName+":"+pkgs[i].ID < pkgs[j].ManagerName+":"+pkgs[j].ID })
-		ids, err := advisory.Lookup(cmd.Context(), httputil.NewClient(), pkgs)
-		if err != nil {
-			return err
-		}
 		type finding struct {
 			Manager    string   `json:"manager"`
 			ID         string   `json:"id"`
 			Version    string   `json:"version"`
 			Advisories []string `json:"advisories"`
 		}
+		var pkgs []pm.InstalledPackage
+		gaps := []string{}
 		findings := []finding{}
-		for i, p := range pkgs {
-			if len(ids[i]) > 0 {
-				findings = append(findings, finding{p.ManagerName, p.ID, p.Version, ids[i]})
+		checked := 0
+		for _, m := range managers {
+			eco := advisory.Ecosystem(m.Name())
+			secProvider, hasNativeSec := m.(pm.SecurityProvider)
+			if eco != "" {
+				lister, ok := m.(pm.Lister)
+				if !ok {
+					gaps = append(gaps, m.Name())
+					continue
+				}
+				cctx, cancel := context.WithTimeout(cmd.Context(), r.ManagerTimeout(m))
+				installed, err := lister.ListInstalled(cctx)
+				cancel()
+				if err != nil {
+					gaps = append(gaps, m.Name())
+					continue
+				}
+				for _, inst := range installed {
+					if application.UnknownVersion(inst.Version) {
+						gaps = append(gaps, m.Name()+":"+inst.ID)
+						continue
+					}
+					pkgs = append(pkgs, pm.InstalledPackage{ManagerName: m.Name(), ID: inst.ID, Version: inst.Version})
+				}
+				continue
+			}
+			if hasNativeSec {
+				cctx, cancel := context.WithTimeout(cmd.Context(), r.ManagerTimeout(m))
+				secUpdates, err := secProvider.SecurityUpdates(cctx)
+				cancel()
+				if err != nil {
+					gaps = append(gaps, m.Name())
+					continue
+				}
+				for _, u := range secUpdates {
+					findings = append(findings, finding{
+						Manager:    m.Name(),
+						ID:         u.Id,
+						Version:    u.Version,
+						Advisories: []string{"native-security-update"},
+					})
+				}
+				if lister, ok := m.(pm.Lister); ok {
+					cctx, cancel := context.WithTimeout(cmd.Context(), r.ManagerTimeout(m))
+					installed, listErr := lister.ListInstalled(cctx)
+					cancel()
+					if listErr == nil {
+						checked += len(installed)
+						continue
+					}
+				}
+				checked += len(secUpdates)
+				continue
+			}
+			gaps = append(gaps, m.Name())
+		}
+		if len(pkgs) > 0 {
+			sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].ManagerName+":"+pkgs[i].ID < pkgs[j].ManagerName+":"+pkgs[j].ID })
+			client := auditHTTPClient
+			if client == nil {
+				client = httputil.NewClient()
+			}
+			ids, err := advisory.Lookup(cmd.Context(), client, pkgs)
+			if err != nil {
+				return err
+			}
+			checked += len(pkgs)
+			for i, p := range pkgs {
+				if len(ids[i]) > 0 {
+					findings = append(findings, finding{p.ManagerName, p.ID, p.Version, ids[i]})
+				}
 			}
 		}
+		sort.Slice(findings, func(i, j int) bool {
+			if findings[i].Manager != findings[j].Manager {
+				return findings[i].Manager < findings[j].Manager
+			}
+			if findings[i].ID != findings[j].ID {
+				return findings[i].ID < findings[j].ID
+			}
+			return findings[i].Version < findings[j].Version
+		})
 		if asJSON {
-			return encodeIndentedJSON(cmd.OutOrStdout(), map[string]any{"schema_version": upgrade.CurrentSchemaVersion, "checked": len(pkgs), "findings": findings, "unassessed": gaps})
+			return encodeIndentedJSON(cmd.OutOrStdout(), map[string]any{"schema_version": upgrade.CurrentSchemaVersion, "checked": checked, "findings": findings, "unassessed": gaps})
 		}
 		for _, f := range findings {
 			fmt.Fprintf(cmd.OutOrStdout(), "%s:%s %s  %s\n", f.Manager, f.ID, f.Version, strings.Join(f.Advisories, ", "))
 		}
-		fmt.Fprintf(cmd.OutOrStdout(), "Checked %d packages, %d with known advisories.\n", len(pkgs), len(findings))
+		fmt.Fprintf(cmd.OutOrStdout(), "Checked %d packages, %d with known advisories.\n", checked, len(findings))
 		if len(gaps) > 0 {
 			fmt.Fprintln(cmd.ErrOrStderr(), "Unassessed:", strings.Join(gaps, ", "))
 		}
@@ -89,6 +155,9 @@ func newAuditCmd() *cobra.Command {
 	}}
 	cmd.Flags().StringVarP(&manager, "manager", "m", "", "Limit disclosure to one manager")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print JSON results")
+	cmd.Flags().BoolVar(&offline, "offline", false, "Disable network access")
+	cmd.Flags().DurationVar(&timeout, "timeout", 0, "Per-package-manager timeout (e.g. 30s, 2m)")
+	_ = cmd.RegisterFlagCompletionFunc("manager", completeManagerNames)
 	return cmd
 }
 
@@ -142,18 +211,26 @@ func (p *releasePolicy) selectReleases(cmd *cobra.Command, r *pm.Registry, pkgs 
 			}
 			fixes[m.Name()] = map[string]string{}
 			for _, u := range updates {
-				fixes[m.Name()][u.Id] = u.AvailableVersion
+				k := strings.ToLower(u.Id)
+				if prev := fixes[m.Name()][k]; prev == "" || pmversion.Compare(m.Name(), prev, u.AvailableVersion) < 0 {
+					fixes[m.Name()][k] = u.AvailableVersion
+				}
 			}
 		}
 		if p.duration > 0 && !p.except {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Publication date unavailable for %s:%s\n", m.Name(), pkg.Id)
 			continue
 		}
-		if pkg.AvailableVersion != "" && fixes[m.Name()][pkg.Id] == pkg.AvailableVersion {
+		secVer := fixes[m.Name()][strings.ToLower(pkg.Id)]
+		if pkg.AvailableVersion != "" && secVer != "" && pmversion.Compare(m.Name(), pkg.AvailableVersion, secVer) >= 0 {
 			native = append(native, pkg)
 		}
 	}
-	selected, err := advisory.Filter(cmd.Context(), httputil.NewClient(), public, p.security, p.duration, p.except, cmd.ErrOrStderr())
+	client := auditHTTPClient
+	if client == nil {
+		client = httputil.NewClient()
+	}
+	selected, err := advisory.Filter(cmd.Context(), client, public, p.security, p.duration, p.except, cmd.ErrOrStderr())
 	return append(selected, native...), err
 }
 

@@ -495,7 +495,10 @@ func (s *Scheduler) disableLinux(ctx context.Context) error {
 		return err
 	}
 	timer := filepath.Join(dir, systemdTimerName)
-	if _, err := os.Stat(timer); err == nil {
+	service := filepath.Join(dir, systemdServiceName)
+	_, timerErr := os.Stat(timer)
+	_, serviceErr := os.Stat(service)
+	if timerErr == nil {
 		if !systemd {
 			return errors.New("cannot stop timer: systemd user session unavailable")
 		}
@@ -504,18 +507,27 @@ func (s *Scheduler) disableLinux(ctx context.Context) error {
 				return fmt.Errorf("systemctl %s: %w", args[1], err)
 			}
 			if args[1] == "disable" {
-				for _, file := range []string{systemdServiceName, systemdTimerName} {
-					if err := os.Remove(filepath.Join(dir, file)); err != nil && !os.IsNotExist(err) {
+				for _, file := range []string{service, timer} {
+					if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
 						return err
 					}
 				}
 			}
 		}
-	} else if !os.IsNotExist(err) {
-		return err
+	} else if !os.IsNotExist(timerErr) {
+		return timerErr
+	} else if serviceErr == nil {
+		if err := os.Remove(service); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if systemd {
+			_ = s.runner().Run(ctx, "systemctl", []string{"--user", "daemon-reload"}, nil, io.Discard, io.Discard)
+		}
+	} else if !os.IsNotExist(serviceErr) {
+		return serviceErr
 	}
 	existing, err := s.readCrontab(ctx)
-	if errors.Is(err, exec.ErrNotFound) && systemd {
+	if errors.Is(err, exec.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
@@ -565,15 +577,42 @@ func (s *Scheduler) isRegisteredLinux(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+func isCrontabFatalError(lowerStderr string) bool {
+	for _, fatal := range []string{
+		"permission denied",
+		"not allowed",
+		"access denied",
+		"denied",
+		"operation not permitted",
+		"not authorized",
+		"must be privileged",
+		"usage:",
+		"invalid option",
+		"illegal option",
+	} {
+		if strings.Contains(lowerStderr, fatal) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Scheduler) readCrontab(ctx context.Context) (string, error) {
 	var stdout, stderr bytes.Buffer
 	err := s.runner().Run(ctx, "crontab", []string{"-l"}, nil, &stdout, &stderr)
 	if err != nil {
-		lower := strings.ToLower(stderr.String())
+		if errors.Is(err, exec.ErrNotFound) {
+			return "", err
+		}
+		trimmed := strings.TrimSpace(stderr.String())
+		lower := strings.ToLower(trimmed)
 		if strings.Contains(lower, "no crontab") {
 			return "", nil
 		}
-		return "", fmt.Errorf("crontab -l failed: %w (%s)", err, strings.TrimSpace(stderr.String()))
+		if code, ok := pm.ExtractExitCode(err); ok && code == 1 && (trimmed == "" || !isCrontabFatalError(lower)) {
+			return "", nil
+		}
+		return "", fmt.Errorf("crontab -l failed: %w (%s)", err, trimmed)
 	}
 	return stdout.String(), nil
 }

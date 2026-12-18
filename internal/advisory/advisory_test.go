@@ -49,3 +49,41 @@ func TestAgeAndUnsupportedCoverage(t *testing.T) {
 		t.Fatal(selected, err)
 	}
 }
+
+func TestPublished_UserAgentScopedNpmAndLargePackument(t *testing.T) {
+	var seenAgents []string
+	var seenPath string
+	largePad := strings.Repeat(`"x":"`+strings.Repeat("a", 1024)+`",`, 18*1024)
+	largePackument := `{"versions":{` + largePad + `"1.0.0":{}},"time":{"unpublished":{"time":"2020-01-01T00:00:00Z"},"1.2.3":"2021-05-01T12:00:00Z"}}`
+	if len(largePackument) <= 16<<20 {
+		t.Fatalf("expected >16MiB payload, got %d", len(largePackument))
+	}
+
+	c := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+		seenAgents = append(seenAgents, req.Header.Get("User-Agent"))
+		seenPath = req.URL.EscapedPath()
+		if strings.Contains(req.URL.Host, "crates.io") {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"version":{"created_at":"2021-05-01T12:00:00Z"}}`))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(largePackument))}, nil
+	})}
+
+	if _, err := Published(t.Context(), c, pm.PackageUpdate{ManagerName: "cargo", Id: "ripgrep", AvailableVersion: "14.0.0"}); err != nil {
+		t.Fatalf("cargo Published failed: %v", err)
+	}
+	pub, err := Published(t.Context(), c, pm.PackageUpdate{ManagerName: "npm", Id: "@scope/pkg", AvailableVersion: "1.2.3"})
+	if err != nil {
+		t.Fatalf("npm Published failed on >16MiB packument: %v", err)
+	}
+	if seenPath != "/@scope%2Fpkg" {
+		t.Fatalf("expected /@scope%%2Fpkg escaped path, got %q", seenPath)
+	}
+	if pub.Year() != 2021 {
+		t.Fatalf("unexpected parsed publish time: %v", pub)
+	}
+	for _, ua := range seenAgents {
+		if ua != "Patchwork-CLI" {
+			t.Fatalf("expected User-Agent Patchwork-CLI, got %v", seenAgents)
+		}
+	}
+}

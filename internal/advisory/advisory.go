@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/karan-banwasi/patchwork/internal/pm"
@@ -57,6 +58,7 @@ func request(ctx context.Context, client *http.Client, endpoint string, payload 
 	if err != nil {
 		return err
 	}
+	req.Header.Set("User-Agent", "Patchwork-CLI")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -122,18 +124,152 @@ func Lookup(ctx context.Context, client *http.Client, pkgs []pm.InstalledPackage
 	return ids, nil
 }
 
+func escapeNpmPackageName(name string) string {
+	return strings.ReplaceAll(url.PathEscape(name), "%40", "@")
+}
+
+func skipJSONContainer(dec *json.Decoder, open json.Delim, depth int) error {
+	if depth > 256 {
+		return fmt.Errorf("JSON nesting depth exceeded")
+	}
+	switch open {
+	case '{':
+		for dec.More() {
+			if _, err := dec.Token(); err != nil {
+				return err
+			}
+			if err := skipJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	case '[':
+		for dec.More() {
+			if err := skipJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	default:
+		return fmt.Errorf("unexpected JSON delimiter %q", open)
+	}
+}
+
+func skipJSONValue(dec *json.Decoder, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if delim, ok := tok.(json.Delim); ok {
+		return skipJSONContainer(dec, delim, depth)
+	}
+	return nil
+}
+
+func decodeNpmTimeMap(r io.Reader, targetVersion string) (time.Time, error) {
+	dec := json.NewDecoder(io.LimitReader(r, 128<<20))
+	tok, err := dec.Token()
+	if err != nil {
+		return time.Time{}, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return time.Time{}, fmt.Errorf("unexpected npm metadata token %T", tok)
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return time.Time{}, err
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return time.Time{}, fmt.Errorf("unexpected npm metadata key %T", keyTok)
+		}
+		if key != "time" {
+			if err := skipJSONValue(dec, 0); err != nil {
+				return time.Time{}, err
+			}
+			continue
+		}
+		valTok, err := dec.Token()
+		if err != nil {
+			return time.Time{}, err
+		}
+		if delim, ok := valTok.(json.Delim); !ok || delim != '{' {
+			if ok {
+				if err := skipJSONContainer(dec, delim, 1); err != nil {
+					return time.Time{}, err
+				}
+			}
+			return time.Time{}, nil
+		}
+		for dec.More() {
+			verTok, err := dec.Token()
+			if err != nil {
+				return time.Time{}, err
+			}
+			verKey, ok := verTok.(string)
+			if !ok {
+				return time.Time{}, fmt.Errorf("unexpected npm time key %T", verTok)
+			}
+			vTok, err := dec.Token()
+			if err != nil {
+				return time.Time{}, err
+			}
+			if delim, isDelim := vTok.(json.Delim); isDelim {
+				if err := skipJSONContainer(dec, delim, 2); err != nil {
+					return time.Time{}, err
+				}
+				continue
+			}
+			tsStr, isStr := vTok.(string)
+			if !isStr || verKey != targetVersion {
+				continue
+			}
+			if parsed, err := time.Parse(time.RFC3339Nano, tsStr); err == nil {
+				return parsed, nil
+			}
+			if parsed, err := time.Parse(time.RFC3339, tsStr); err == nil {
+				return parsed, nil
+			}
+			return time.Time{}, nil
+		}
+		if _, err := dec.Token(); err != nil {
+			return time.Time{}, err
+		}
+		return time.Time{}, nil
+	}
+	return time.Time{}, nil
+}
+
+func fetchNpmPublishTime(ctx context.Context, client *http.Client, pkgName, targetVersion string) (time.Time, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://registry.npmjs.org/"+escapeNpmPackageName(pkgName), nil)
+	if err != nil {
+		return time.Time{}, err
+	}
+	req.Header.Set("User-Agent", "Patchwork-CLI")
+	resp, err := client.Do(req)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return time.Time{}, fmt.Errorf("%s: %s", req.URL.Host, resp.Status)
+	}
+	return decodeNpmTimeMap(resp.Body, targetVersion)
+}
+
 func Published(ctx context.Context, client *http.Client, p pm.PackageUpdate) (time.Time, error) {
 	name, v := url.PathEscape(p.Id), url.PathEscape(p.AvailableVersion)
 	var published time.Time
 	switch Ecosystem(p.ManagerName) {
 	case "npm":
-		var data struct {
-			Time map[string]time.Time `json:"time"`
-		}
-		if err := request(ctx, client, "https://registry.npmjs.org/"+name, nil, &data); err != nil {
+		t, err := fetchNpmPublishTime(ctx, client, p.Id, p.AvailableVersion)
+		if err != nil {
 			return published, err
 		}
-		published = data.Time[p.AvailableVersion]
+		published = t
 	case "PyPI":
 		var data struct {
 			URLs []struct {

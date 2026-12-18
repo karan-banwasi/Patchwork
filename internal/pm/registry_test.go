@@ -783,3 +783,23 @@ func TestRunVersion(t *testing.T) {
 		t.Errorf("expected unknown on error, got %q", ver)
 	}
 }
+
+func TestValidateSettingsAndManagerSetting(t *testing.T) {
+	if err := ValidateSettings(map[string]ManagerSettings{"NPM": {After: []string{"brew"}}, "Brew": {After: []string{"npm"}}}); err == nil {
+		t.Fatal("expected case-insensitive cycle to fail")
+	}
+	if err := ValidateSettings(map[string]ManagerSettings{" ": {}}); err == nil {
+		t.Fatal("expected empty settings key to fail")
+	}
+	if err := ValidateSettings(map[string]ManagerSettings{"npm": {After: []string{" "}}}); err == nil {
+		t.Fatal("expected empty after entry to fail")
+	}
+
+	m := &mockManager{name: "brew", aliases: []string{"homebrew"}, available: true}
+	reg := NewRegistry(m)
+	reg.Settings = map[string]ManagerSettings{"HOMEBREW": {NoRefresh: true, Retries: 2, Timeout: "3s"}}
+	s := reg.ManagerSetting("brew")
+	if !s.NoRefresh || s.Retries != 2 || s.Timeout != "3s" {
+		t.Fatalf("unexpected resolved settings: %+v", s)
+	}
+}

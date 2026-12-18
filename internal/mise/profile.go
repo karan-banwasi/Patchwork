@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/karan-banwasi/patchwork/internal/pm"
+	"github.com/karan-banwasi/patchwork/internal/version"
 )
 
 var (
@@ -69,7 +70,7 @@ func parseMiseLsJSON(output string) ([]pm.InstalledPackage, error) {
 				continue
 			}
 			prev, exists := byID[id]
-			if !exists || (entry.Active && !prev.Active) {
+			if !exists || (entry.Active && !prev.Active) || (entry.Active == prev.Active && version.Compare("mise", prev.Version, entry.Version) < 0) {
 				byID[id] = entry
 			}
 		}
@@ -88,7 +89,7 @@ func parseMiseLsJSON(output string) ([]pm.InstalledPackage, error) {
 					continue
 				}
 				prev, exists := byID[id]
-				if !exists || (entry.Active && !prev.Active) {
+				if !exists || (entry.Active && !prev.Active) || (entry.Active == prev.Active && version.Compare("mise", prev.Version, entry.Version) < 0) {
 					byID[id] = entry
 				}
 			}
@@ -145,11 +146,4 @@ func (m *MiseManager) InstallPackage(ctx context.Context, id, version string) er
 		return fmt.Errorf("mise use -g failed for %s: %w", id, err)
 	}
 	return nil
-}
-
-func (m *MiseManager) UpgradeTo(ctx context.Context, id, v string) error {
-	if err := pm.ValidateVersion(v); err != nil {
-		return err
-	}
-	return m.InstallPackage(ctx, id, v)
 }
