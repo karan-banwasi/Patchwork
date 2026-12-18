@@ -236,7 +236,7 @@ func (u *UvManager) UpgradePackage(ctx context.Context, id string) error {
 	if err := u.ValidateID(id); err != nil {
 		return err
 	}
-	exe, err := uvPath()
+	exe, err := u.resolveExe()
 	if err != nil {
 		return err
 	}

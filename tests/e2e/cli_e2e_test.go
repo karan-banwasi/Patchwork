@@ -1019,8 +1019,8 @@ func TestCLI_LiveExportAndImportDryRun(t *testing.T) {
 
 	impFileOut, _ := mustRunPW(t, env, "import", "--dry-run", "--skip-unavailable", "--json", patchfile)
 	impFile := mustUnmarshalJSON[importJSON](t, impFileOut, "import file dry-run")
-	if impFile.SchemaVersion != "1.0.0" || !impFile.DryRun || impFile.Summary.Failed != 0 || impFile.PinsRestored < 1 {
-		t.Errorf("unexpected import dry-run summary from exported Patchfile: %+v", impFile)
+	if impFile.SchemaVersion != "1.0.0" || !impFile.DryRun || impFile.Summary.Failed != 0 || impFile.PinsRestored != 0 {
+		t.Errorf("expected no changes to existing pins, got pins_restored=%d, dry_run=%t, schema=%q, failed=%d", impFile.PinsRestored, impFile.DryRun, impFile.SchemaVersion, impFile.Summary.Failed)
 	}
 
 	stdinPatch := strings.Join([]string{

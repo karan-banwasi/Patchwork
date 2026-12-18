@@ -108,6 +108,7 @@ func TestUvManager_Version(t *testing.T) {
 }
 
 func TestOfflineUpgradeArguments(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
 	m := NewUvManager()
 	m.SetOffline(true)
 	m.runner = &mockRunner{runFunc: func(_ context.Context, _ string, args []string, _ io.Reader, _, _ io.Writer) error {
